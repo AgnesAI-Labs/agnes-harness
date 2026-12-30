@@ -587,6 +587,7 @@ export function toSeamAdapters(b: AdapterBundle, opts: { owner: string; prompter
       namespace: (name) => b.storage.metadata.namespace(opts.owner, name),
     },
     ...(opts.prompter ? { prompter: opts.prompter } : {}),
+    ...(b.transport ? { remoteExec: true as const } : {}),
   }
 }
 

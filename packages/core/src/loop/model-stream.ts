@@ -6,6 +6,7 @@ import { ModelExecution, startInferenceEffect } from '../execution/model-executi
 import { observePrefixAttempts, recordRequestComposition } from '../execution/request-composition.js'
 import { actionBinding, preparedAction, publicationCheck } from '../execution/turn/action-evidence.js'
 import { turnMcpBaselineEvent } from '../execution/turn/mcp-catalog.js'
+import { requestTextRows } from '../execution/turn/request-texts.js'
 import { type DeriveOutput, requestPendingMcpCatalog } from '../request/derive.js'
 import { type ExperienceStamp, markExperienceCommitted } from '../request/experience.js'
 import { experienceCommitCheck } from '../request/experience-dispatch.js'
@@ -34,6 +35,7 @@ export async function* streamWire(
 ): AsyncIterable<InferenceEvent> {
   const op = s.op()
   if (!op) throw new Error('Loop operation requires an accepted input')
+  output.notes.push(...(await requestTextRows(s, output.request, output.media, 0)))
   await recordRequestComposition(s, output, request, op.step, actionBinding(preparedOutput))
   const effect = startInferenceEffect(s, request)
   const baseline = await turnMcpBaselineEvent(s, requestPendingMcpCatalog(output.request))

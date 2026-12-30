@@ -150,3 +150,14 @@ export function watchResponse(
     headers: response.headers,
   })
 }
+
+/**
+ * Counts the requests of one call that ended with output that was never forwarded, such as reasoning
+ * still being held back, and says when there were too many. That output is discarded and may be billed
+ * each time, so the bound is tighter than the transport budget. A dropped connection is a moment of the
+ * network and gets more requests than a response the far end itself ended early.
+ */
+export function discardedOutput(): (dropped: boolean) => boolean {
+  let count = 0
+  return (dropped) => ++count >= (dropped ? 4 : 2)
+}

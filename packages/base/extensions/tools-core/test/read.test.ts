@@ -530,8 +530,9 @@ it('reads session images through the session port and fails closed on older runt
   expect(ctx.calls.read).toEqual([])
 })
 
-it('reads confined local PNG/JPEG bytes as model images, downsizes them, and falls back honestly for text models', async () => {
-  for (const format of ['png', 'jpeg'] as const) {
+it('reads confined single-frame image bytes as model images, downsizes them, and falls back honestly for text models', async () => {
+  for (const format of ['png', 'jpeg', 'gif', 'webp'] as const) {
+    const delivered = format === 'jpeg' ? 'jpeg' : 'png'
     const bytes = await sharp({ create: { width: 2000, height: 1000, channels: 3, background: 'red' } })
       .toFormat(format)
       .toBuffer()
@@ -556,8 +557,8 @@ it('reads confined local PNG/JPEG bytes as model images, downsizes them, and fal
       },
     }
     const result = await readTool.execute({ path: 'picture' }, ctx)
-    expect(result.content[0]?.type).toBe('image')
-    expect(await sharp(received[0]).metadata()).toMatchObject({ width: 100, height: 50 })
+    expect(result.content[0]).toMatchObject({ type: 'image', mime: `image/${delivered}` })
+    expect(await sharp(received[0]).metadata()).toMatchObject({ format: delivered, width: 100, height: 50 })
     expect(base.calls.read[0]?.path).toBe('picture')
     const attachmentContext = {
       ...ctx,
@@ -568,8 +569,8 @@ it('reads confined local PNG/JPEG bytes as model images, downsizes them, and fal
     }
     const readsBefore = [...base.calls.read]
     const uploaded = await readTool.execute({ path: 'session-file://3/1' }, attachmentContext)
-    expect(uploaded.content[0]?.type).toBe('image')
-    expect(await sharp(received[1]).metadata()).toMatchObject({ width: 100, height: 50 })
+    expect(uploaded.content[0]).toMatchObject({ type: 'image', mime: `image/${delivered}` })
+    expect(await sharp(received[1]).metadata()).toMatchObject({ format: delivered, width: 100, height: 50 })
     expect(base.calls.read).toEqual(readsBefore)
     const refusedUpload = await readTool.execute(
       { path: 'session-file://3/1' },
@@ -611,6 +612,37 @@ it('reads confined local PNG/JPEG bytes as model images, downsizes them, and fal
     expect((await readTool.execute({ path: 'picture' }, ctx)).isError).toBe(true)
   }
 })
+
+it.each(['gif', 'webp'] as const)(
+  'refuses animated %s instead of silently showing frame one',
+  async (format) => {
+    const pixels = Buffer.concat([Buffer.alloc(16 * 16 * 3, 0), Buffer.alloc(16 * 16 * 3, 255)])
+    const bytes = await sharp(pixels, { raw: { width: 16, height: 32, channels: 3, pageHeight: 16 } })
+      .toFormat(format, { delay: [100, 100] })
+      .toBuffer()
+    expect((await sharp(bytes).metadata()).pages).toBe(2)
+    const ctx = ctxOf({ cwd: '/w', files: { '/w/picture': bytes } })
+    let sent = false
+    const session = {
+      ...ctx.session,
+      imageInputPolicy: async () => ({
+        supported: true,
+        maxWidth: 100,
+        maxHeight: 100,
+        maxBytes: 10000,
+        maxPixels: 10000,
+      }),
+      imageInput: async () => {
+        sent = true
+        return { content: [] }
+      },
+    }
+    const result = await readTool.execute({ path: 'picture' }, { ...ctx, session })
+    expect(result).toMatchObject({ isError: true, details: { code: 'FS_IMAGE_FORMAT' } })
+    expect(textOf(result)).toMatch(/animated.*one frame/i)
+    expect(sent).toBe(false)
+  },
+)
 
 it('copies authorized originals with the writing policy and verifies the actual exclusive-create receipt', async () => {
   const { resolveToolCallPolicy } = await import('@agnes/extension-api')

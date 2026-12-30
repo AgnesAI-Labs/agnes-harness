@@ -97,6 +97,7 @@ export type ParsedArgs = {
   ephemeral: boolean
   /** Keep the historical embedded Host/daemon form for an intentional one-shot run. */
   keepBackgroundJobs?: boolean
+  allowBulkDelete?: boolean
   standalone?: boolean
   json: boolean
   repair: boolean
@@ -140,6 +141,8 @@ export type ParsedArgs = {
   steer?: boolean
   /** `schedules add|edit` task text, title and exactly one of the selector flags. */
   prompt?: string
+  /** `-p --prompt-file`: the `--prompt` text, read from a local regular file. */
+  promptFile?: string
   title?: string
   every?: string
   cron?: string

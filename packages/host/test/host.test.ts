@@ -97,6 +97,10 @@ describe('createHost', () => {
       expect(pinned.config.personaSuffix).toBe('Use metric units.')
       expect(pinned.sections.some((section) => section.text.includes('Use metric units.'))).toBe(true)
       expect(pinned.hash).not.toBe((await plain.systemPromptPreview()).hash)
+      // This test host's recipe lists no sections, so the preview names none a recipe has to ask for.
+      const preview = host.systemPromptPreview({}).sections.map((section) => section.id)
+      expect(preview).toContain('coding-doctrine')
+      expect(preview).not.toContain('delivery-check')
     } finally {
       await host.close()
     }

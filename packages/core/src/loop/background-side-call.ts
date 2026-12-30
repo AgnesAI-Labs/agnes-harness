@@ -14,7 +14,7 @@ import {
 } from '../orchestrator/side-call-executor.js'
 import type { ContextHistory } from '../request/context-history.js'
 import { bindWire } from '../request/context-send.js'
-import { wrapNoteData } from '../request/envelope.js'
+import { omitsEnvelope, wrapNoteData } from '../request/envelope.js'
 import { LoopScope } from '../step/loop-deadline.js'
 import type { SessionImpl } from '../step/session.js'
 import { type SegmentReceipt, summaryCaller } from './late-receipt.js'
@@ -218,6 +218,7 @@ function sessionWorkPort(session: SessionImpl, input: WorkInput, paid?: PaidSegm
 export function compactionMessages(
   messages: RequestBody['messages'],
   nonce: string,
+  plain = false,
 ): RequestBody['messages'] {
   return messages.map((message, index) => {
     if (message.content.some((block) => block.type !== 'text'))
@@ -225,7 +226,7 @@ export function compactionMessages(
     if (message.role === 'tool_result' || (message.role === 'assistant' && message.toolCalls?.length))
       return {
         role: 'user',
-        content: [{ type: 'text', text: wrapNoteData(nonce, JSON.stringify(message), index) }],
+        content: [{ type: 'text', text: wrapNoteData(nonce, JSON.stringify(message), index, plain) }],
       }
     return { role: message.role, content: message.content } as RequestBody['messages'][number]
   })
@@ -297,7 +298,7 @@ export async function runBackgroundSegment(
       target: { route: wire.route, model: wire.model },
       invocationId: ticketId(ticket) + ':' + segment,
       system: wire.system,
-      messages: compactionMessages(wire.messages, session.turn!.nonce),
+      messages: compactionMessages(wire.messages, session.turn!.nonce, omitsEnvelope(session.preset)),
       sampling: {
         ...wire.sampling,
         maxTokens: wire.sampling?.maxTokens ?? plan.maxSummaryTokens,

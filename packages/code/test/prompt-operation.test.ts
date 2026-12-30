@@ -1,7 +1,7 @@
 import { type Enforcement, type OpContext, readPreset } from '@agnes/core'
 import { actor, fakeProvider, openSession, textTurn } from '@agnes/core/testkit'
 import { describe, expect, it } from 'vitest'
-import { createPromptOperation, loadPreset, operations, PROMPT_SECTIONS } from '../src/index.js'
+import { createPromptOperation, loadPreset, loadPrompt, operations, PROMPT_SECTIONS } from '../src/index.js'
 
 const platform = {
   shell: () => 'posix',
@@ -137,6 +137,16 @@ describe('the prompt operation', () => {
       )
   })
 
+  it('adds the delivery check only for a recipe that lists it, and only where tools are offered', () => {
+    const listed = ['persona', 'environment', 'tools-available', 'coding-doctrine', 'delivery-check']
+    const sections = contribute(ctxFor({ promptSections: listed }))
+    expect(sections.map((s) => s.id)).toEqual(listed)
+    expect(sections.at(-1)).toMatchObject({ order: 135, source: '@agnes/code/prompts/delivery-check.md' })
+    const ids = (over: Parameters<typeof ctxFor>[0]) => contribute(ctxFor(over)).map((s) => s.id)
+    expect(ids({ promptSections: listed, disclosed: [] })).toEqual(listed.slice(0, -1))
+    expect(ids({ promptSections: listed.slice(0, -1) })).toEqual(listed.slice(0, -1))
+  })
+
   it('states stable platform and transcript guidance in prompt text; volatile facts in the tail runtime context', () => {
     const c = createPromptOperation(deps).contribute?.(
       ctxFor({ cwd: '/other/place', model: 'some-model-9', now: Date.parse('2027-01-02T00:00:00Z') }),
@@ -199,6 +209,25 @@ describe('the prompt operation', () => {
     }
   })
 
+  it('swaps the tool discovery guide for the direct one only for a recipe that lists it', () => {
+    const listed = ['persona', 'environment', 'tools-direct', 'coding-doctrine']
+    const direct = contribute(ctxFor({ promptSections: listed }))
+    expect(direct.map((s) => s.id)).toEqual(listed)
+    expect(direct[2]).toEqual({
+      id: 'tools-direct',
+      order: 124,
+      source: '@agnes/code',
+      text: loadPrompt('tools-direct'),
+    })
+    expect(direct.map((s) => s.text).join('\n')).not.toMatch(/tool_search|tool_describe/)
+    // It takes the place of the standard guide even where a recipe lists both.
+    const both = contribute(ctxFor({ promptSections: ['tools-available', ...listed] }))
+    expect(both).toEqual(direct)
+    const empty = contribute(ctxFor({ promptSections: listed, disclosed: [] }))
+    expect(empty.find((s) => s.id === 'tools-direct')?.text).toBe(loadPrompt('tools-none'))
+    expect(contribute(ctxFor({})).map((s) => s.id)).not.toContain('tools-direct')
+  })
+
   // The two doctrine sections are the pair that can lie about what the model can do, so each is
   // pinned to the condition that makes it true rather than to the preset that usually implies it.
   it('teaches run_code only where run_code is actually offered', () => {
@@ -221,10 +250,11 @@ describe('the prompt operation', () => {
   })
 
   it.each(['minimal', 'ptc'] as const)('shares delivery and workspace lookup rules with %s', (name) => {
-    const preset = readPreset(loadPreset(name), name)
-    const disclosed = name === 'ptc' ? ['run_code'] : ['read', 'grep', 'find', 'ls']
+    const recipe = loadPreset(name)
+    const preset = readPreset(recipe, name)
+    const disclosed = name === 'ptc' ? ['run_code'] : (recipe.tools as { core: string[] }).core
     const sections = contribute({ ...ctxFor({ disclosed }), preset })
-    expect(sections.map((s) => s.id)).not.toContain('coding-doctrine')
+    expect(sections.map((s) => s.id).includes('coding-doctrine')).toBe(name === 'minimal')
     const text = sections.map((s) => s.text).join('\n')
     expect(text).toContain('complete requested content in the final reply')
     expect(text).toContain('search once by filename under cwd')

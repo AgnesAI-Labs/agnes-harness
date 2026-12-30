@@ -7,15 +7,38 @@ const fingerprint = (line: string) => JSON.stringify(line.split(/\d+/))
 const diagnostic = /\b(?:error\w*|fail\w*|fatal|exception|panic|warning|warn)\b/i
 const status = /\b(?:exit|status|completed|killed|running)\b/i
 
-export function collapseRepeatedLines(text: string, evidenceFields?: ReadonlySet<string>): string {
-  if (/^\s*[[{]/.test(text)) {
+/** A complete JSON document, or a stream beginning with a JSON Lines object or array. */
+function isJsonDocument(text: string): boolean {
+  if (!/^\s*[[{]/.test(text)) return false
+  const trimmed = text.trim()
+  try {
+    JSON.parse(trimmed)
+    return true
+  } catch {
+    // Numeric fields of separate records are data. A bracketed log prefix alone is not a record.
+    const end = trimmed.indexOf('\n')
+    if (end < 0) return false
     try {
-      JSON.parse(text)
-      return text
+      JSON.parse(trimmed.slice(0, end))
+      return true
     } catch {
-      // A command transcript can start with a bracketed status line.
+      return false
     }
   }
+}
+
+/**
+ * Whether a command's output may be collapsed, decided from its raw streams: once an exit line or a
+ * job receipt is added, a JSON result no longer parses and its numeric lines look like progress.
+ * `partial` is output with something missing (read from a cursor, or cut by the capture limit); what
+ * its lines belong to cannot be told, and no stored copy would have all of it.
+ */
+export function canCollapse(streams: { stdout: string; stderr: string }, partial: boolean): boolean {
+  return !partial && !isJsonDocument(streams.stdout) && !isJsonDocument(streams.stderr)
+}
+
+export function collapseRepeatedLines(text: string, evidenceFields?: ReadonlySet<string>): string {
+  if (isJsonDocument(text)) return text
   const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? []
   const boundary = Math.max(0, lines.length - OUTPUT_SCREEN_LINES)
   const seenErrors = new Set<string>()

@@ -62,6 +62,22 @@ async function claimHandoffs(s: SessionImpl, keys: Set<string>) {
   })
 }
 
+// Every tool call that needs a decision puts a child in waiting_approval, also when the policy answers by
+// itself a few milliseconds later. Only a child that stays there is waiting for somebody.
+const APPROVAL_SETTLE_MS = 500
+
+/** Whether a child has stayed in one parked revision long enough, measured from the first time it is asked about. */
+function parkedRevisions() {
+  const seen = new Map<string, { revision: number; at: number }>()
+  return (row: { childKey: string; stateRevision: number }): boolean => {
+    const now = performance.now()
+    const first = seen.get(row.childKey)
+    if (first?.revision === row.stateRevision) return now - first.at >= APPROVAL_SETTLE_MS
+    seen.set(row.childKey, { revision: row.stateRevision, at: now })
+    return false
+  }
+}
+
 /** A print client closes on the first turn/end. Join this turn's children before committing that row. */
 export async function waitForChildHandoff(
   s: SessionImpl,
@@ -90,6 +106,7 @@ export async function waitForChildHandoff(
   // gate waits; recheck the remaining children inside the original deadline.
   const stream = supportsChildEvents(storage) ? new ChildEventStream(storage) : undefined
   const notifiedRevision = new Map<string, number>()
+  const staysParked = parkedRevisions()
   while (!signal.aborted) {
     let wake!: () => void
     const notified = new Promise<void>((resolve) => {
@@ -109,17 +126,26 @@ export async function waitForChildHandoff(
       const current = (await storage.listByParent(s.key))
         .filter((row) => keys.has(row.childKey))
         .map((row) => ({ ...row }))
+      let settling = false
       for (const row of current) {
         if (
           (row.state === 'waiting_approval' || row.state === 'paused' || row.state === 'disconnected') &&
           notifiedRevision.get(row.childKey) !== row.stateRevision
         ) {
+          // Keep listening instead of sleeping here, so an abort or another child's result ends the wait.
+          if (row.state === 'waiting_approval' && !staysParked(row)) {
+            settling = true
+            continue
+          }
           await deliverChildStateNotice(s, row, row.state)
           notifiedRevision.set(row.childKey, row.stateRevision)
         }
       }
       if (await claimHandoffs(s, keys)) return 'claimed'
-      if (!current.some((row) => ['creating', 'ready', 'running', 'cancelling'].includes(row.state))) {
+      if (
+        !settling &&
+        !current.some((row) => ['creating', 'ready', 'running', 'cancelling'].includes(row.state))
+      ) {
         // The child may have committed its state just before the live notice reached the inbox.
         await recoverChildCompletions(s, undefined, current)
         if (await claimHandoffs(s, keys)) return 'claimed'

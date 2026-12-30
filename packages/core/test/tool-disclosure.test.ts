@@ -3,6 +3,7 @@ import { presetDefaults } from '@agnes/core-common/step/preset'
 import { type LoopFactory, loopCheckpointCodec, type ToolDef } from '@agnes/extension-api'
 import { Type } from '@sinclair/typebox'
 import { describe, expect, it } from 'vitest'
+import { prepareInferenceRequest } from '../src/execution/turn/inference.js'
 import { toolAvailability } from '../src/execution/turn/tool-availability.js'
 import { createLoopContext } from '../src/loop/ports.js'
 import { ToolRegistryView } from '../src/registry/tool-allow.js'
@@ -13,6 +14,8 @@ import type { RequestHeaderData } from '../src/request/derive.js'
 import { sanitize } from '../src/request/envelope.js'
 import { liveContextNotes } from '../src/request/live-context.js'
 import { discloseTools } from '../src/step/inference.js'
+import type { HookPort } from '../src/step/session.js'
+import { fixture } from './helpers/context-pipeline.js'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession, readTool } from './helpers/open-session.js'
@@ -111,6 +114,101 @@ it.each(['allowed-once', 'rejected'] as const)(
     } finally {
       await reopened.session.close()
     }
+  },
+)
+
+// A context hook asks before it describes a tool, so the answer must be what the model can reach.
+describe.each(['legacy', 'layered'] as const)(
+  'what a context hook is told the request offers (%s)',
+  (assembly) => {
+    const plain = readTool() as ToolDef
+    const named = (name: string, meta: Partial<ToolDef['meta']> = {}): ToolDef => ({
+      ...plain,
+      name,
+      meta: { ...plain.meta, ...meta },
+    })
+    const all = [plain, named('later', { deferLoading: true }), named('hidden', { modelVisible: false })]
+    const describer = named('tool_describe')
+    type Case = {
+      tools: ToolDef[]
+      allow?: string[]
+      disclosure?: 'code'
+      deny?: string[]
+      offered: string[]
+    }
+    it.each<[string, Case]>([
+      [
+        'listed and loadable tools',
+        { tools: [...all, describer], offered: ['read', 'later', 'tool_describe'] },
+      ],
+      ['a deferred tool nothing can load', { tools: all, offered: ['read'] }],
+      [
+        'a fixed list, which defers nothing',
+        { tools: [...all, describer], allow: ['read', 'later'], offered: ['read', 'later'] },
+      ],
+      ['a fixed list without them', { tools: [...all, describer], allow: ['read'], offered: ['read'] }],
+      [
+        'a session that gave one up',
+        { tools: [...all, describer], deny: ['later'], offered: ['read', 'tool_describe'] },
+      ],
+      [
+        'tools called from run_code',
+        {
+          tools: [...all, describer, named('run_code')],
+          disclosure: 'code',
+          offered: ['read', 'later', 'tool_describe', 'run_code'],
+        },
+      ],
+    ])('%s, unchanged through the closing request', async (_name, c) => {
+      const registry = new ToolRegistry()
+      for (const tool of c.tools) registry.add(tool, { source: 'test', trust: 'builtin' })
+      const { session, fake } = await fixture(
+        [toolTurn(c.disclosure ? 'run_code' : 'read', {}), textTurn('done')],
+        {
+          assembly,
+          deps: { registry },
+        },
+      )
+      session.preset = {
+        ...session.preset,
+        disclosure: c.disclosure ?? 'standard',
+        tools: { ...session.preset.tools, ...(c.allow ? { allow: c.allow } : {}) },
+      }
+      if (c.deny) await session.setToolFilter({ deny: c.deny })
+      const asked: string[][] = []
+      const context: HookPort['context'] = async (sections, offersTool) => {
+        const names = ['read', 'later', 'hidden', 'tool_describe', 'run_code', 'missing']
+        asked.push(names.filter((name) => offersTool?.(name)))
+        return { sections, additionalContext: '', untrustedContext: '' }
+      }
+      session.hooks = { ...session.hooks, context, refreshContext: context }
+      await session.enqueue('next-turn', {
+        actor,
+        content: [{ type: 'text', text: 'go' }],
+        maxSteps: 1,
+        wrapUpOnMaxSteps: true,
+      })
+      await session.run({ until: 'turn-end', signal: new AbortController().signal })
+      expect(fake.requests).toHaveLength(2)
+      expect(fake.requests[1]?.tools).toEqual([])
+      expect(asked).toEqual([c.offered, c.offered])
+    })
+
+    it('a loop that lists only some tools: the others are not offered', async () => {
+      const registry = new ToolRegistry()
+      for (const tool of [plain, describer]) registry.add(tool, { source: 'test', trust: 'builtin' })
+      const { session } = await fixture([textTurn('done')], { assembly, deps: { registry } })
+      const asked: string[] = []
+      const context: HookPort['context'] = async (sections, offersTool) => {
+        asked.push(...['read', 'tool_describe'].filter((name) => offersTool?.(name)))
+        return { sections, additionalContext: '', untrustedContext: '' }
+      }
+      session.hooks = { ...session.hooks, context }
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+      await session.acceptInput()
+      await prepareInferenceRequest(session, { tools: ['tool_describe'] })
+      expect(asked).toEqual(['tool_describe'])
+    })
   },
 )
 

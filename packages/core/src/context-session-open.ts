@@ -5,7 +5,7 @@ import { type OpenTrackedOptions, openTracked } from '@agnes/core-ledger/reduce/
 import type { SessionStart } from '@agnes/protocol'
 import type { KernelOptions, SessionOptions } from './kernel.js'
 import type { ContextPorts } from './request/context-history.js'
-import { sanitize, UNTRUSTED_RULE_SECTION } from './request/envelope.js'
+import { omitsEnvelope, sanitize, untrustedRule } from './request/envelope.js'
 import { appendToSystemPromptConfig, composeSystemPrompt } from './request/system-prompt.js'
 
 /** Only the trusted Host supplies these functions. No client frame contains a creation row or port. */
@@ -85,7 +85,10 @@ export async function contextStartRow(
       config,
       provider: { id: provider.id, version: provider.version },
       hash: sha256Hex(
-        [UNTRUSTED_RULE_SECTION.text, ...sections.map((section) => sanitize(section.text))].join('\n\n'),
+        [
+          untrustedRule(omitsEnvelope(preset)).text,
+          ...sections.map((section) => sanitize(section.text)),
+        ].join('\n\n'),
       ),
     }
   } else if (so.systemPromptAppend !== undefined) throw new Error('system prompt provider is unavailable')
@@ -122,6 +125,7 @@ export async function contextStartRow(
     preset: preset.name,
     resolvedProfileHash: so.resolvedProfileHash,
     agnesVersion: options.agnesVersion ?? '0.0.0',
+    ...options.build,
     ...(systemPrompt ? { systemPrompt } : {}),
     ...(preset.permission ? { permission: preset.permission } : {}),
     ...(so.resolvedPresetHash ? { resolvedPresetHash: so.resolvedPresetHash } : {}),

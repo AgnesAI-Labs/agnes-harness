@@ -1,3 +1,5 @@
+import { accessSync, constants } from 'node:fs'
+import { delimiter, join } from 'node:path'
 import type { Enforcement, SandboxSeam, SeamWorkspace } from '@agnes/core'
 import { type SandboxExecutionPolicy, SHELL_SENTINEL, SHELL_STDIN_SENTINEL } from '@agnes/extension-api'
 import { isWindowsWriteBoundary } from './windows-acl/policy.js'
@@ -7,6 +9,18 @@ const fault = (code: string, message: string): Error & { code: string } =>
 
 const unbound = (): never => {
   throw fault('E_WORKSPACE_REQUIRED', 'sandbox seam is not bound to a workspace')
+}
+
+/** Whether a direct launch would find this executable on the PATH that commands inherit. */
+function installed(name: string): boolean {
+  return (process.env.PATH ?? '/bin:/usr/bin').split(delimiter).some((dir) => {
+    try {
+      accessSync(join(dir, name), constants.X_OK)
+      return true
+    } catch {
+      return false
+    }
+  })
 }
 
 /** Expansion is argument construction only. It provides no OS isolation. */
@@ -157,7 +171,9 @@ async function bindLocal(workspace: SeamWorkspace): Promise<SandboxSeam> {
         throw fault('SANDBOX_UNAVAILABLE', 'interactive process backend is unavailable')
       const singleCommand =
         (request.argv.length === 2 && request.argv[0] === SHELL_SENTINEL) ||
-        (request.argv.length === 3 && request.argv[0] === 'sh' && request.argv[1] === '-c')
+        (request.argv.length === 3 &&
+          (request.argv[0] === 'bash' || request.argv[0] === 'sh') &&
+          request.argv[1] === '-c')
       const script = request.oneShotScript
       if (
         script !== undefined &&
@@ -187,6 +203,10 @@ async function bindLocal(workspace: SeamWorkspace): Promise<SandboxSeam> {
       const raw = stdinShell
         ? [SHELL_STDIN_SENTINEL]
         : expandShell([...request.argv], workspace.shell, workspace.shellCommand)
+      // The sandbox wrapper starts even where bash is missing, then exits with a code of its own.
+      // Refused here as a direct launch is, the caller knows nothing ran and can use sh instead.
+      if (!external && workspace.execBackend === 'l1' && raw[0] === 'bash' && !installed('bash'))
+        throw Object.assign(new Error('spawn bash ENOENT'), { code: 'ENOENT' })
       const argv = external || hostSpawn ? raw : [...(await backend.confine({ argv: raw, cwd }))]
       const handle = await workspace.openProcess(argv, {
         cwd,

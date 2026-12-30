@@ -57,6 +57,7 @@ import type { Inbox } from '@agnes/core-ledger/reduce/shapes'
 import { type EffectTree, effectTree, MAINTENANCE_LANE } from '@agnes/core-ledger/reduce/state'
 import { currentOp, type StateTracker } from '@agnes/core-ledger/reduce/tracker'
 import type {
+  HookContext,
   HookPayloadMap,
   HookReturnMap,
   Logger,
@@ -137,7 +138,8 @@ import type { ContextPorts } from '../request/context-history.js'
 import { contextProvider, invalidateContext } from '../request/context-send.js'
 import { mergeContributions, type PromptSection } from '../request/contribute.js'
 import type { ContractRef, DeriveOutput, RequestHeaderData } from '../request/derive.js'
-import { sanitize, UNTRUSTED_RULE_SECTION } from '../request/derive.js'
+import { sanitize } from '../request/derive.js'
+import { omitsEnvelope, untrustedRule } from '../request/envelope.js'
 import { createEnvelopeCache, type EnvelopeCache } from '../request/envelope-cache.js'
 import { type EnvelopeEpochs, nonceFor, recordHeader } from '../request/envelope-epochs.js'
 import type { RequestBody as MintedRequestBody } from '../request/mint.js'
@@ -375,9 +377,11 @@ export type HookPort = {
   }): Promise<{ action: 'stop' } | { action: 'continue'; note: string }>
   context(
     sections: PromptSection[],
+    offersTool?: HookContext['offersTool'],
   ): Promise<{ sections: PromptSection[]; additionalContext: string; untrustedContext: string }>
   refreshContext?(
     sections: PromptSection[],
+    offersTool?: HookContext['offersTool'],
   ): Promise<{ sections: PromptSection[]; additionalContext: string; untrustedContext: string }>
   freezeContext?(): { context: HookPort['context']; check(): void }
   /** Whether foreground assembly must capture context results before projection. */
@@ -462,6 +466,7 @@ export interface SessionDeps
   extends ContextPorts,
     Pick<SessionOptions, 'outwardCommandRules' | 'scopedPermission' | 'uiComponentDeclarations'>,
     SessionMemoryDeps {
+  allowBulkDelete?: true
   roleDelegation?: RoleDelegation
   childRoles?: ChildRolePort
   commandPathScope?: import('../command-table/floor.js').CommandPathScope
@@ -575,6 +580,8 @@ export interface SessionDeps
   /** Runs refinement plans and applies them between turns; omitted means refinement is unavailable. */
   refinement?: RefinementDeps
   agnesVersion?: string
+  /** Commit and platform of the running build, as `session/start` records them. */
+  build?: Pick<SessionStart, 'commit' | 'platform'>
   /** Host-resolved session owner, asked per tool call; undefined when unknown (never empty). */
   sessionPrincipal?: (sessionKey: string) => string | undefined
   /**
@@ -1144,7 +1151,7 @@ export class SessionImpl {
       ctx.snapshot,
     )
     const sections = [
-      UNTRUSTED_RULE_SECTION,
+      untrustedRule(omitsEnvelope(this.preset)),
       ...composeSystemPrompt(this.d.systemPrompt, merged.sections).map((section) => ({
         ...section,
         text: sanitize(section.text),
@@ -1230,6 +1237,7 @@ export class SessionImpl {
           preset: this.preset.name,
           ...(this.preset.permission ? { permission: this.preset.permission } : {}),
           agnesVersion: this.d.agnesVersion ?? '0.0.0',
+          ...this.d.build,
           ...(modelSettings.length ? { modelSettings } : {}),
           ...(this.d.imported ? { imported: this.d.imported } : {}),
           ...(this.d.delegation ? { delegation: this.d.delegation } : {}),
@@ -1654,7 +1662,7 @@ export class SessionImpl {
         },
       )
       this.hooks.resetTurn?.()
-      this.turn = attend(this.freshTurn(), item)
+      this.turn = attend(this.freshTurn(), item, this)
       if (budget !== undefined) {
         this.turn.budgetCap = budget.creditsCap
         if (budget.hard) this.turn.hardBudgetCap = budget.creditsCap

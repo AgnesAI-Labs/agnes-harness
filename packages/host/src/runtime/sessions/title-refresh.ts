@@ -12,6 +12,7 @@ import { TITLE_COST_EVENT, titleEffectId } from './title-accounting.js'
 import type { AutoTitleEligibility } from './title-eligibility.js'
 import { generateTitleWithModelSnapshot } from './title-generator.js'
 
+/** The last title a model wrote; one copied from the prompt counts as none. */
 export async function acceptedSessionTitle(session: HostSession) {
   let toSeq = session.lastSeq
   while (toSeq > 0) {
@@ -24,7 +25,7 @@ export async function acceptedSessionTitle(session: HostSession) {
     for (const row of rows) {
       if (row.type === 'session/start') return undefined
       const record = readSessionTitle(row)
-      if (record?.status === 'generated') return { record, revision: row.seq }
+      if (record?.status === 'generated' && !record.fromPrompt) return { record, revision: row.seq }
     }
     if (!rows.length) return undefined
     const last = rows.at(-1)

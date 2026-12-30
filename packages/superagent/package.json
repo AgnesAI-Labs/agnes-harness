@@ -889,8 +889,17 @@
           "superagent-router": {
             "name": "superagent-router",
             "extends": "standard",
+            "model": {
+              "prompt_sections": [
+                "persona",
+                "environment",
+                "tools-available",
+                "coding-doctrine"
+              ]
+            },
             "tools": {
-              "shell_observation_ms": 5000
+              "shell_observation_ms": 5000,
+              "logical_changes": false
             }
           }
         }
@@ -931,8 +940,17 @@
           "superagent-worker": {
             "name": "superagent-worker",
             "extends": "standard",
+            "model": {
+              "prompt_sections": [
+                "persona",
+                "environment",
+                "tools-available",
+                "coding-doctrine"
+              ]
+            },
             "tools": {
-              "shell_observation_ms": 5000
+              "shell_observation_ms": 5000,
+              "logical_changes": false
             }
           }
         }

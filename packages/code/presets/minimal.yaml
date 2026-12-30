@@ -1,7 +1,11 @@
-# A small read-only recipe. It keeps the product model slots and shows the model only read, grep,
-# find and ls: `tools.allow` is a literal allowlist over every tool name, extension and MCP tools
-# included. It is visibility, not authorization; the session's permission still decides what a
-# visible tool may do. Shell and edit stay on the frozen training baseline, not on this preset.
+# A small recipe for working on files and running commands: ten tools, short descriptions, and no
+# web, plugins, MCP, skills or subagents. `tools.allow` is a literal allowlist over every tool name,
+# extension and MCP tools included. It is visibility, not authorization; the session's permission
+# still decides what a visible tool may do, so a session that must not write takes `read-only`.
+#
+# Outside text, which here is mostly command output, goes without the untrusted envelope
+# (`untrusted_envelope: false`). An instruction hidden in it is easier to mistake for a real one.
+# Approvals still go by the source.
 name: minimal
 extends: base
 surfaces: [cli, sdk, acp, daemon]
@@ -13,11 +17,20 @@ model:
     fast: { route: default, model: default }
     verifier: { route: default, model: default }
   # Leave compaction unselected so it follows the session's primary model.
-  prompt_sections: [persona, environment, tools-available]
+  prompt_sections: [persona, environment, tools-direct, coding-doctrine, delivery-check]
+  untrusted_envelope: false
+  # Applies only where nobody attends the run.
+  unattended: result
 disclosure: standard
-tools: { core: [read, grep, find, ls], allow: [read, grep, find, ls] }
+tools:
+  core: [shell, read, write, edit, grep, find, ls, job_output, job_list, job_kill]
+  allow: [shell, read, write, edit, grep, find, ls, job_output, job_list, job_kill]
+  logical_changes: true
+  collapse_repeated_output: true
+  # The longest one command may ask for; one that asks for nothing keeps the usual default.
+  timeouts: { shell: 1800000 }
 mcp: { defer: true }
 budget: { per_request_cap: 4000, max_steps: null }
-subagent: { max_depth: 1, max_fan_out: 1 }
+subagent: { max_depth: 0, max_fan_out: 1 }
 ext_ui: { input: prompt, unattended: decline }
-hooks: [session_start, tool_call, tool_result]
+hooks: [session_start, tool_call, tool_result, format_deviation]

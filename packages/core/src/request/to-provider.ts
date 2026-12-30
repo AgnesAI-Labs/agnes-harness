@@ -13,6 +13,7 @@ import {
   requestMediaForProvider,
   requestMemoryRevision,
 } from './derive.js'
+import { pngStart } from './image-tokens.js'
 import { frameLabel } from './inline-images.js'
 import { legacyImageIndex, legacyImageLabel } from './legacy-image-surface.js'
 import { isLedgerRequest, type LedgerRequest, type RequestMessage } from './mint.js'
@@ -199,14 +200,13 @@ function toWireMessage(m: RequestMessage, media: readonly MediaPair[], session: 
   }
 }
 
-const frameBudgets = new WeakMap<WireBody, number>()
+const frameBudgets = new WeakSet<WireBody>()
 export const isFrameBudgetWire = (wire: WireBody) => frameBudgets.has(wire)
-export const onlyFrameImages = (wire: WireBody, images: number) =>
-  images > 0 && frameBudgets.get(wire) === images
 
 // Local budget fallback only. Never give a counter, trace or hook the private pixels.
 // Preserve each original inline proof at its shifted ordinal and account for the
-// exact Base64 length without encoding (or consuming) the frame.
+// exact Base64 length without encoding (or consuming) the frame. The header carries its
+// size, because an image is counted by its pixels.
 export function frameBudgetWire(wire: WireBody, frames: readonly FrameCandidate[]) {
   if (!frames.length) return wire
   const remaining = new Map(frames.map((c) => [c.toolUseId, c]))
@@ -222,14 +222,14 @@ export function frameBudgetWire(wire: WireBody, frames: readonly FrameCandidate[
     const placeholder = Object.freeze({
       type: 'image' as const,
       mimeType: 'image/png',
-      data: 'A'.repeat(4 * Math.ceil(c.bytes / 3)),
+      data: pngStart(c).padEnd(4 * Math.ceil(c.bytes / 3), 'A'),
     })
     images.push(placeholder)
     return { ...m, content: [...m.content, { type: 'text' as const, text: frameLabel }, placeholder] }
   })
   if (remaining.size) throw new CoreError('E_ENVELOPE', 'Computer frame lacks its tool result')
   const copy = { ...wire, messages }
-  frameBudgets.set(copy, frames.length)
+  frameBudgets.add(copy)
   legacyWires.set(copy, { session: wire.sessionKey, hash: wire.derivedHash, images })
   return copy
 }

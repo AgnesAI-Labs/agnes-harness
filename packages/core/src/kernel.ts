@@ -171,6 +171,8 @@ export type KernelOptions = {
   onRunFailure?: SessionDeps['onRunFailure']
   logger?: Logger
   agnesVersion?: string
+  /** What this build is and where it runs, written into every session's first row. */
+  build?: SessionDeps['build']
   /** Host-resolved session owner by session key, asked per tool call; undefined when unknown. */
   sessionPrincipal?: SessionDeps['sessionPrincipal']
   leaseTtlMs?: number
@@ -180,6 +182,11 @@ export type KernelOptions = {
   workspacePublication?: NonNullable<SessionImpl['d']['workspacePublication']>
   /** Host-owned permanent approval store. Without it no permanent grant is read or written. */
   approvalGrants?: import('@agnes/core-effects/effects/seams').ApprovalGrantsPort
+  /**
+   * Under full access, run a detected bulk deletion without asking a person. For a Host nobody can answer
+   * and whose machine is thrown away afterwards. Hard-blocked commands stay refused.
+   */
+  allowBulkDelete?: true
 }
 export type { RuntimePromptPreload } from './runtime/current.js'
 export type SessionOptions = {
@@ -530,6 +537,7 @@ export class Kernel {
         },
         actor: so.actor,
         agnesVersion: this.o.agnesVersion ?? '0.0.0',
+        ...(this.o.build ? { build: this.o.build } : {}),
         preset: preset.name,
         ...(preset.permission ? { permission: preset.permission } : {}),
         resolvedProfileHash: so.resolvedProfileHash,
@@ -698,6 +706,7 @@ export class Kernel {
         ...(this.o.memoryPreEffectProof ? { memoryPreEffectProof: this.o.memoryPreEffectProof } : {}),
         ...(so.roleDelegation ? { roleDelegation: so.roleDelegation } : {}),
         ...(this.commandRules(so) ? { outwardCommandRules: true as const } : {}),
+        ...(this.o.allowBulkDelete ? { allowBulkDelete: true as const } : {}),
         ...(so.delegation ? { delegation: so.delegation } : {}),
         ...(this.o.childRoles ? { childRoles: this.o.childRoles } : {}),
         log,
@@ -786,6 +795,7 @@ export class Kernel {
         ...refinement.deps,
         ...(this.o.quiet ? { quiet: this.o.quiet, quietGroup } : {}),
         agnesVersion: this.o.agnesVersion ?? '0.0.0',
+        ...(this.o.build ? { build: this.o.build } : {}),
       })
       bindRefinement(session, refinement)
       await this.bindSessionScope(session, so)

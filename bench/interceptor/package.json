@@ -1,0 +1,46 @@
+{
+  "name": "independent-work",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "exports": "./index.mjs",
+  "agnes": {
+    "provides": [
+      "service"
+    ],
+    "plugins": [
+      {
+        "export": "firstGuard",
+        "apiRange": "^5.0.0",
+        "id": "ext:independent-work/first",
+        "inject": [
+          "hooks"
+        ],
+        "metadata": {
+          "displayName": "Independent work",
+          "summary": "Refuses ready-made chess engines and online lookups of the task.",
+          "description": "Refuses ready-made chess engines and online lookups of the task."
+        }
+      },
+      {
+        "export": "secondGuard",
+        "apiRange": "^5.0.0",
+        "id": "ext:independent-work/second",
+        "inject": [
+          "hooks"
+        ],
+        "metadata": {
+          "displayName": "Independent work, second guard",
+          "summary": "Refuses what the first guard refused the time before.",
+          "description": "Refuses what the first guard refused the time before."
+        }
+      }
+    ],
+    "metadata": {
+      "displayName": "Independent work",
+      "summary": "Refuses ready-made chess engines and online lookups of the task.",
+      "description": "Refuses ready-made chess engines and online lookups of the task."
+    }
+  }
+}

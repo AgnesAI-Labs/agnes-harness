@@ -1,6 +1,6 @@
 import { guardRecapMessage, recapTurnScope } from '../../child/recap-validator.js'
 import { beginLookupStep, lookupBoundary, resetLookupRepeat } from './lookup-repeat.js'
-import { selectRequestTools } from './request-tools.js'
+import { presetToolGuides, requestOffers, selectRequestTools } from './request-tools.js'
 import { rememberToolStep } from './tool-planning.js'
 
 export { discloseTools } from './request-tools.js'
@@ -84,9 +84,9 @@ import {
   remintRequestWithMaxTokens,
   requestMemoryRevision,
   SKILL_LOADED_PREFIX,
-  TURN_TIME_PREFIX,
 } from '../../request/derive.js'
 import { durableContextSections } from '../../request/durable-context.js'
+import { omitsEnvelope } from '../../request/envelope.js'
 import {
   type ExperienceStamp,
   experienceStamp,
@@ -105,7 +105,7 @@ import { modelVisibleTool, resolvedModelRecord, toolsForModel } from '../../step
 import { runSlot } from '../../step/reentry.js'
 import type { OpContext, SessionImpl, StepOutcome, TurnMemory } from '../../step/session.js'
 import { restoreToolArgumentRecovery } from '../../step/tool-argument-recovery.js'
-import { hasClarificationCallback, isUnattended } from '../../step/turn-restore.js'
+import { hasClarificationCallback, isUnattended, resultOnly } from '../../step/turn-restore.js'
 import { ModelExecution } from '../model-execution.js'
 import {
   beforePrimaryStep,
@@ -116,6 +116,7 @@ import {
 } from './gate.js'
 import { appendHookData } from './hook-data-note.js'
 import { hostImageMeasurement, measureImageInput, wireImageCount } from './image-input-bound.js'
+import { turnImagePolicy } from './image-policy.js'
 import {
   admittedInputTokens,
   commitInferenceDispatch,
@@ -134,6 +135,7 @@ export { surfaceToolCalls } from './message-producers.js'
 import { preparePrefix } from '../../request/prefix-window.js'
 import { appendContinuation, continuationThinking } from './output-limit.js'
 import { progressCheckNote } from './progress-check.js'
+import { requestTextRows } from './request-texts.js'
 import { bindToolAvailability, disclosureRestriction, prepareToolAvailability } from './tool-availability.js'
 import { restoreToolDisclosure } from './tool-disclosure.js'
 import { turnLimitSection, turnTimeNote } from './turn-limits.js'
@@ -259,6 +261,12 @@ async function promptMemory(s: SessionImpl, turn: TurnMemory, turnNumber: number
   return value
 }
 
+/** A closing request offers no tools; the turn's own catalog answers then, so the note stays as sent. */
+function offersDiscovery(turn: TurnMemory, disclosed: readonly string[]): boolean {
+  const names = disclosed.length ? disclosed : [...turn.snapshot.byName.keys()]
+  return names.includes('tool_search') || names.includes('tool_describe')
+}
+
 /** Shared prompt assembly for a primary request and a cold compaction before its first send. */
 export async function assembleRequestPrefix(
   s: SessionImpl,
@@ -332,7 +340,12 @@ export async function assembleRequestPrefix(
           id: 'core:unattended-run',
           order: 116,
           source: 'core',
-          text: unattendedNote(language, hasClarificationCallback(t)),
+          text: unattendedNote(
+            language,
+            hasClarificationCallback(t),
+            offersDiscovery(t, ctx.disclosed),
+            resultOnly(s, t),
+          ),
           delivery: 'live-note',
         },
       ],
@@ -362,18 +375,19 @@ export async function assembleRequestPrefix(
     sha256Hex(canonicalJson(merged.sections)),
   ])
   const hooks = s.hooks
+  const offers = requestOffers(s, { snapshot: ctx.snapshot, disclosed: merged.tools }, imageInput)
   const hookContext =
     t.prefix?.key === prefixKey && t.prefix.hooks === hooks
       ? hooks.refreshContext && !preparedHookPrefixes.delete(t.prefix)
-        ? await hooks.refreshContext(merged.sections)
+        ? await hooks.refreshContext(merged.sections, offers)
         : structuredClone({
             sections: t.prefix.sections,
             additionalContext: t.prefix.additionalContext,
             untrustedContext: t.prefix.untrustedContext,
           })
-      : await hooks.context(merged.sections)
+      : await hooks.context(merged.sections, offers)
   t.prefix = { key: prefixKey, hooks, ...structuredClone(hookContext) }
-  merged.sections = hookContext.sections
+  merged.sections = presetToolGuides(s, hookContext.sections)
   if (!imageInput && t.snapshot.byName.get('computer_use')?.meta.requiresImageInput === true)
     merged.sections.push({
       id: 'core:computer-use-model',
@@ -563,21 +577,26 @@ export async function prepareInferenceRequest(
         )
       : undefined
   const planNote = currentPlanNote(s)
+  const imagePolicy = await turnImagePolicy(s, t, {
+    model: inlineImageModel,
+    slot,
+    maxTokens: options.sampling?.maxTokens,
+    attempt,
+    offered: offeredDefs,
+    requiredImageSeqs,
+    imageIndices,
+  })
   let out = deriveRequest({
     history,
     ...(history && !options.messages ? { hookData: untrustedContext } : {}),
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
     kind: 'turn',
+    plainUntrusted: omitsEnvelope(s.preset),
     inlineImages: {
+      ...imagePolicy,
       ...(attempt === 0 && !auxiliaryVision ? transientToolImages(s, surface, model, offeredFrames) : {}),
-      model: inlineImageModel,
       persistOmissions: options.messages === undefined,
-      fitOptionalToolImages: attempt === 0,
-      frozenInline: attempt > 0 && t.lastHeader?.inlineToolImages !== undefined,
-      selectedImageIndices: imageIndices,
-      ...(requiredImageSeqs ? { requiredImageSeqs } : {}),
-      canRead: Boolean(s.d.requestMedia && offeredDefs.some((tool) => tool.name === 'read')),
     },
     merged,
     surface,
@@ -592,6 +611,7 @@ export async function prepareInferenceRequest(
       ...(assembly ? [assembly.freshness] : []),
       { prefix: HOOK_CONTEXT_PREFIX, text: additionalContext, dedup: { kind: 'latest' } },
       ...(progressCheck ? [progressCheck] : []),
+      ...(turnTime ? [turnTime] : []),
       ...(preloaded
         ? [
             {
@@ -605,11 +625,7 @@ export async function prepareInferenceRequest(
     ],
     ...(requestMedia ? { media: requestMedia, mediaSessionKey: s.key } : {}),
     ...(auxiliaryVision ? { auxiliaryVision } : {}),
-    requestNotes: [
-      ...(turnTime ? [{ prefix: TURN_TIME_PREFIX, text: turnTime }] : []),
-      ...(location ? [location] : []),
-      ...(planNote ? [planNote] : []),
-    ],
+    requestNotes: [...(location ? [location] : []), ...(planNote ? [planNote] : [])],
     ...(tailNote ? { tailNote } : {}),
   })
   out = withExperienceRows(s, out)
@@ -970,9 +986,10 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
   out = admitted.output
   const wire = admitted.wire
   const cal = admitted.calibration
-  await releaseTreeReservationOnError(s, wire, () =>
-    recordRequestComposition(s, out, wire, step, actionBinding(preparedOutput)),
-  )
+  await releaseTreeReservationOnError(s, wire, async () => {
+    out.notes.push(...(await requestTextRows(s, out.request, out.media, frames.length)))
+    await recordRequestComposition(s, out, wire, step, actionBinding(preparedOutput))
+  })
   const retained = primaryRecount(s)
   const offered = new Set(wire.tools.map((tool) => tool.name))
   const started = await releaseTreeReservationOnError(s, wire, () =>
@@ -1252,7 +1269,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
         frames.length ? { ...error, retryable: false } : error,
         attempt,
         stepEnd(),
-        outputStarted || calls.length > 0,
+        outputStarted || partialTool || calls.length > 0,
       )
     }
 

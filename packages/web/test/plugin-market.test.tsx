@@ -9,13 +9,15 @@ import type {
 } from '@agnes/protocol'
 import type { SkillFeedEntry } from '@agnes/resource-control-web/types'
 import { PushStack } from '@agnes/web-ui'
-import { act, createElement } from 'react'
+import { act, createElement, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CHANNELS_CHANGED, PLUGINS_INVALIDATED } from '../src/pages/channel-model.js'
 import type { PluginView } from '../src/pages/plugins/admin-view.js'
 import { catalogCategories, groupCatalog } from '../src/pages/plugins/catalog-order.js'
 import { inspectSuiteMember } from '../src/pages/plugins/channel-suite-model.js'
+import type { CommunityRepository } from '../src/pages/plugins/community-market.js'
+import { catalogGroups, communityRows, marketEntries } from '../src/pages/plugins/market-list.js'
 import { marketDisplayName, marketVersion } from '../src/pages/plugins/market-presentation.js'
 import { MarketTab } from '../src/pages/plugins/market-tab.js'
 import {
@@ -570,7 +572,7 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
       // Non-channel community package is filtered out; both community channel packages appear equally.
       const cards = host.querySelectorAll('[data-testid="community-card"]')
       expect(cards).toHaveLength(2)
-      expect(host.querySelectorAll('[data-testid="community-card"] .market-scenario')).toHaveLength(2)
+      expect(host.querySelectorAll('[data-testid="community-card"] .market-scenario')).toHaveLength(0)
       expect(host.querySelector('[data-testid="channel-suite-card"] .market-scenario')).not.toBeNull()
       expect(host.textContent).toContain('Slack Community Connector')
       expect(host.textContent).toContain('Discord Community Connector')
@@ -861,6 +863,300 @@ describe('MarketTab logical Channel Suite collection & policy isolation', () => 
       window.removeEventListener('agnes:packages-changed', packagesChanged)
       window.removeEventListener(PLUGINS_INVALIDATED, pluginsInvalidated)
       window.removeEventListener(CHANNELS_CHANGED, channelsUpdated)
+    }
+  })
+
+  it('preserves IME composition text across microtask-bridged renders and defers catalog search until compositionend', async () => {
+    const feishu = channelCatalogEntry('feishu', 'Feishu', '1')
+    const { view } = createMarketHarness({ catalog: [feishu] })
+    const loadedQueries: string[] = []
+    const flushMicrotask = () => new Promise<void>((resolve) => queueMicrotask(resolve))
+    let notifyAsyncRender: (() => void) | undefined
+    view.render = () => {
+      queueMicrotask(() => notifyAsyncRender?.())
+    }
+    view.loadCatalog = vi.fn(async () => {
+      loadedQueries.push(view.query)
+      Object.assign(view.state, { catalog: view.query ? [] : [feishu] })
+      view.render()
+    })
+
+    function AsyncAdminHost() {
+      const [, setTick] = useState(0)
+      notifyAsyncRender = () => setTick((n) => n + 1)
+      return createElement(
+        PushStack,
+        { rootTitle: 'Market' },
+        createElement(MarketTab, { view, t: (k) => k }),
+      )
+    }
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
+    try {
+      await act(async () => root.render(createElement(AsyncAdminHost)))
+      const search = host.querySelector<HTMLInputElement>('#market-plugin-search')
+      expect(search).not.toBeNull()
+      if (!search) return
+
+      // Start Chinese IME composition and type unfinished pinyin "d's".
+      act(() => {
+        search.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+        setValue?.call(search, "d's")
+        search.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      // React must NOT revert input.value synchronously via restoreControlledState() before microtasks run.
+      expect(search.value).toBe("d's")
+      await act(async () => {
+        await flushMicrotask()
+      })
+      expect(search.value).toBe("d's")
+      expect(loadedQueries).toEqual([])
+
+      // Commit final Chinese text on compositionend (Chrome order: input -> compositionend).
+      await act(async () => {
+        setValue?.call(search, '颠三倒四')
+        search.dispatchEvent(new Event('input', { bubbles: true }))
+        search.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '颠三倒四' }))
+        await flushMicrotask()
+      })
+      expect(search.value).toBe('颠三倒四')
+      expect(view.query).toBe('颠三倒四')
+      expect(loadedQueries).toEqual(['颠三倒四'])
+
+      // Cancelling a follow-up composition back to the committed text must not fire a redundant search.
+      await act(async () => {
+        search.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+        setValue?.call(search, "颠三倒四d's")
+        search.dispatchEvent(new Event('input', { bubbles: true }))
+        setValue?.call(search, '颠三倒四')
+        search.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '' }))
+        await flushMicrotask()
+      })
+      expect(search.value).toBe('颠三倒四')
+      expect(loadedQueries).toEqual(['颠三倒四'])
+
+      // Firefox/Safari order (compositionend -> trailing input) must commit once without double-firing.
+      await act(async () => {
+        search.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+        setValue?.call(search, '工具')
+        search.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '工具' }))
+        search.dispatchEvent(new Event('input', { bubbles: true }))
+        await flushMicrotask()
+      })
+      expect(search.value).toBe('工具')
+      expect(view.query).toBe('工具')
+      expect(loadedQueries).toEqual(['颠三倒四', '工具'])
+
+      // External reset via Clear Filters must still sync the input back to empty.
+      const clearButton = host.querySelector<HTMLButtonElement>('[data-testid="market-clear"]')
+      expect(clearButton).not.toBeNull()
+      await act(async () => {
+        clearButton?.click()
+        await flushMicrotask()
+      })
+      expect(search.value).toBe('')
+      expect(view.query).toBe('')
+      expect(loadedQueries).toEqual(['颠三倒四', '工具', ''])
+    } finally {
+      await act(async () => root.unmount())
+    }
+  })
+
+  it('ranks title and package matches ahead of summary hits across official and community plugins', async () => {
+    const officialMemory: PackageCatalogDescriptor = {
+      ...channelCatalogEntry('memory-file', 'Workspace Preferences', '1'),
+      id: '@agnes/memory-file',
+      provides: ['tool'],
+      metadata: {
+        displayName: 'Workspace Preferences',
+        summary: 'Keep reviewed workspace preferences for future sessions.',
+        description: 'Keep reviewed workspace preferences for future sessions.',
+        locales: {
+          'zh-CN': {
+            displayName: '工作区偏好',
+            summary: '在本地文件中保留经审核的工作区偏好供后续会话使用。',
+          },
+        },
+      },
+    }
+    const officialContrib: PackageCatalogDescriptor = {
+      ...channelCatalogEntry('suite-tool', 'Operations Helper', '1'),
+      id: '@agnes/ops-helper',
+      provides: ['tool'],
+      contributions: [{ kind: 'skill', id: 'posttrain-runner', path: 'skills/posttrain-runner' }],
+      metadata: {
+        displayName: 'Operations Helper',
+        summary: 'General operations helper.',
+        description: 'General operations helper.',
+      },
+    }
+    const makeCommunity = (
+      id: string,
+      overrides: Partial<CommunityRepository> = {},
+    ): CommunityRepository => ({
+      id,
+      name: id,
+      fullName: `acme/${id.replace(/^@[^/]+\//, '')}`,
+      description: 'Community plugin',
+      author: 'acme',
+      versions: [
+        {
+          version: '1.0.0',
+          source: { type: 'git', ref: `git:https://github.com/acme/demo.git#${'a'.repeat(40)}` },
+          compatibility: { kind: 'declared-compatible', range: '^0.1.0' },
+          provides: ['tool'],
+        },
+      ],
+      ...overrides,
+    })
+
+    const pentester = makeCommunity('agh-pentester', {
+      title: { en: 'agh-pentester', 'zh-CN': 'agh-pentester' },
+      summary: { en: 'Pentest workbench', 'zh-CN': '复核通过后生成报告' },
+      description: 'Pentest workbench',
+    })
+    const posttrain = makeCommunity('@agh/posttrain-plugin', {
+      fullName: 'AgnesAI-Labs/agh-app-posttrain',
+      title: { en: 'AGH Post-training', 'zh-CN': 'AGH 后训练' },
+      summary: { en: 'Fine-tune models on your data.', 'zh-CN': '用自己的数据微调模型。' },
+      description: 'Fine-tune models on your data.',
+    })
+
+    const groups = catalogGroups({
+      catalog: [officialMemory],
+      installed: [],
+      source: '',
+      kind: '',
+      unknown: false,
+    })
+    const communityZh = communityRows({
+      items: [pentester, posttrain],
+      source: '',
+      query: '后',
+      kind: '',
+      unknown: false,
+    })
+    const { entries: zhEntries } = marketEntries(groups, communityZh, new Map(), true, true, '后', 'zh-CN')
+    expect([...zhEntries.keys()]).toEqual([
+      'community:@agh/posttrain-plugin',
+      'official:@agnes/memory-file',
+      'community:agh-pentester',
+    ])
+
+    // Cross-locale matching: Chinese title matches regardless of locale, English title matches too.
+    expect(
+      communityRows({
+        items: [posttrain],
+        source: '',
+        query: '后训练',
+        kind: '',
+        unknown: false,
+      }).map((row) => row.id),
+    ).toEqual(['@agh/posttrain-plugin'])
+    expect(
+      communityRows({
+        items: [posttrain],
+        source: '',
+        query: 'Post-training',
+        kind: '',
+        unknown: false,
+      }).map((row) => row.id),
+    ).toEqual(['@agh/posttrain-plugin'])
+
+    // 5-tier relevance ordering: exact > prefix > title contains (earlier offset first) > secondary > summary only.
+    const tierSummary = makeCommunity('summary-only', {
+      title: { en: 'Workbench Helper' },
+      summary: { en: 'Helps posttrain workflows' },
+      description: 'Helps posttrain workflows',
+    })
+    const tierAuthor = makeCommunity('author-match', {
+      title: { en: 'Model Lab' },
+      author: 'posttrain-team',
+      fullName: 'posttrain-team/model-lab',
+    })
+    const tierLaterTitle = makeCommunity('later-title', {
+      title: { en: 'Super Long Posttrain Suite' },
+    })
+    const tierEarlierTitle = makeCommunity('earlier-title', {
+      title: { en: 'My Posttrain' },
+    })
+    const tierPrefix = makeCommunity('@agh/posttrain-plugin', {
+      title: { en: 'AGH Post-training' },
+    })
+    const tierExact = makeCommunity('@org/posttrain', {
+      title: { en: 'Tools' },
+    })
+    const contribGroups = catalogGroups({
+      catalog: [officialContrib],
+      installed: [],
+      source: '',
+      kind: '',
+      unknown: false,
+    })
+    const rankedCommunity = communityRows({
+      items: [tierSummary, tierAuthor, tierLaterTitle, tierEarlierTitle, tierPrefix, tierExact],
+      source: '',
+      query: 'posttrain',
+      kind: '',
+      unknown: false,
+    })
+    const { entries: tiered } = marketEntries(
+      contribGroups,
+      rankedCommunity,
+      new Map(),
+      true,
+      true,
+      'posttrain',
+      'en',
+    )
+    expect([...tiered.keys()]).toEqual([
+      'community:@org/posttrain',
+      'community:@agh/posttrain-plugin',
+      'community:earlier-title',
+      'community:later-title',
+      'official:@agnes/ops-helper',
+      'community:author-match',
+      'community:summary-only',
+    ])
+
+    // Empty and whitespace-only queries with active non-search filters preserve official-before-community ordering.
+    const { entries: emptyQuery } = marketEntries(groups, [posttrain], new Map(), true, true, '', 'zh-CN')
+    expect([...emptyQuery.keys()]).toEqual(['official:@agnes/memory-file', 'community:@agh/posttrain-plugin'])
+    const { entries: blankQuery } = marketEntries(groups, [posttrain], new Map(), true, true, '   ', 'zh-CN')
+    expect([...blankQuery.keys()]).toEqual(['official:@agnes/memory-file', 'community:@agh/posttrain-plugin'])
+
+    // Rendered MarketTab wires query into ranking and keeps featured from outranking title hits.
+    const { view } = createMarketHarness({
+      catalog: [officialMemory],
+      community: {
+        state: 'ready',
+        error: null,
+        lastSuccessAt: '2026-12-29T00:00:00.000Z',
+        nextAttemptAt: null,
+        totalReported: 2,
+        items: [pentester, posttrain],
+        featured: ['official:@agnes/memory-file'],
+      },
+    })
+    view.state.communityVersion = 4
+    view.query = '后'
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    try {
+      await act(async () => root.render(createElement(MarketTab, { view, t: (k) => k })))
+      const cardKeys = Array.from(host.querySelectorAll('footer [data-market-pin]'), (node) =>
+        node.getAttribute('data-market-pin'),
+      )
+      expect(cardKeys).toEqual([
+        'community:@agh/posttrain-plugin',
+        'official:@agnes/memory-file',
+        'community:agh-pentester',
+      ])
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
     }
   })
 })

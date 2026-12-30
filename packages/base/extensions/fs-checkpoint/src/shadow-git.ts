@@ -9,10 +9,15 @@ const decoder = new TextDecoder()
 const encoder = new TextEncoder()
 const ID = /^[0-9a-f]{32}$/
 const HASH = /^[0-9a-f]{64}$/
+const INIT_FILES = ['config', 'HEAD', 'identity.json']
 const digest = (value: Uint8Array | string) => createHash('sha256').update(value).digest('hex')
 const fault = (code: string, message: string) => Object.assign(new Error(`${code}: ${message}`), { code })
-// biome-ignore format: keep the complete hostile-error check visible as one predicate.
-const missing = (error: unknown) => typeof error === 'object' && error !== null && Object.getOwnPropertyDescriptor(error, 'code')?.value === 'ENOENT'
+// biome-ignore format: preserve hostile error objects without reading inherited getters.
+const codeOf = (error: unknown) => typeof error === 'object' && error !== null ? Object.getOwnPropertyDescriptor(error, 'code')?.value : undefined
+const missing = (error: unknown) => codeOf(error) === 'ENOENT'
+/** What a write answers while another process writes the same file: refused on POSIX and on Windows,
+ * and ENOENT on macOS when both create it at the same moment. */
+const contended = (error: unknown) => ['FS_STALE_VERSION', 'EBUSY', 'ENOENT'].includes(codeOf(error))
 
 export type ManifestEntry =
   | { rel: string; state: 'absent' }
@@ -85,32 +90,66 @@ export class ShadowGit {
   /** Snapshots added since the cache was written; a reopened instance reads at most this many manifests. */
   private added = 0
   // biome-ignore format: the adapter and its relative gitdir are one construction pair.
-  constructor(dataFs: HostFs, readonly gitdir: string) { this.fs = toGitFs(dataFs) }
+  constructor(private readonly dataFs: HostFs, readonly gitdir: string) { this.fs = toGitFs(dataFs) }
+
+  /** The stored identity; undefined when there is none or its write was cut short. */
+  private async identity(): Promise<unknown> {
+    try {
+      const raw = await this.dataFs.read(`${this.gitdir}/identity.json`)
+      return JSON.parse(decoder.decode(raw))
+    } catch (error) {
+      if (missing(error) || error instanceof SyntaxError) return undefined
+      throw error
+    }
+  }
+
+  /** Whether `dir` holds only what `init` writes: folders and, at the top, its three files. A snapshot adds object and ref files. */
+  private async unused(dir = this.gitdir): Promise<boolean> {
+    let entries: Awaited<ReturnType<HostFs['list']>>
+    try {
+      entries = await this.dataFs.list(dir)
+    } catch (error) {
+      if (missing(error)) return true
+      throw error
+    }
+    for (const { name, kind } of entries) {
+      if (kind === 'dir' && (await this.unused(`${dir}/${name}`))) continue
+      if (kind === 'file' && dir === this.gitdir && INIT_FILES.includes(name)) continue
+      return false
+    }
+    return true
+  }
 
   async init(identity: { workspaceHash: string }): Promise<void> {
     this.workspaceHash = identity.workspaceHash
-    const path = `${this.gitdir}/identity.json`
-    let found: unknown
-    try {
-      const raw = await this.fs.promises.readFile(path)
+    // Another process can be preparing the same new directory. Its writes are short; start over after them.
+    for (let attempt = 0; ; attempt++) {
       try {
-        found = JSON.parse(decoder.decode(typeof raw === 'string' ? encoder.encode(raw) : raw))
-      } catch {
-        throw fault('E_CHECKPOINT_IDENTITY', `invalid identity at ${this.gitdir}`)
+        return await this.open(identity)
+      } catch (error) {
+        if (!contended(error) || attempt === 20) throw error
+        await new Promise((resolve) => setTimeout(resolve, 10))
       }
-    } catch (error) {
-      if (!missing(error)) throw error
-      try {
-        await this.fs.promises.stat(this.gitdir)
-        throw fault('E_CHECKPOINT_IDENTITY', `missing identity at ${this.gitdir}`)
-      } catch (statError) {
-        if (!missing(statError)) throw statError
-      }
-      await initGit({ fs: this.fs, gitdir: this.gitdir, bare: true, defaultBranch: 'unused' })
-      // biome-ignore format: identity is intentionally tiny and atomic at the adapter boundary.
-      await this.fs.promises.writeFile(path, encoder.encode(JSON.stringify({ schema: 1, workspaceHash: identity.workspaceHash })))
-      return
     }
+  }
+
+  private async open(identity: { workspaceHash: string }): Promise<void> {
+    let found = await this.identity()
+    if (found === undefined && (await this.unused())) {
+      // New, or a first init was stopped before its identity was complete: nothing is stored yet, so finish it.
+      await initGit({ fs: this.fs, gitdir: this.gitdir, bare: true, defaultBranch: 'unused' })
+      found = await this.identity()
+      if (found === undefined) {
+        // biome-ignore format: one identity write; it comes last, so a complete one means init finished.
+        await this.dataFs.write(`${this.gitdir}/identity.json`, encoder.encode(JSON.stringify({ schema: 1, workspaceHash: identity.workspaceHash })))
+        return
+      }
+    }
+    // Another process can finish the same directory between the checks above: its identity is read
+    // again here, and never rewritten, because a write truncates the file first.
+    found ??= await this.identity()
+    if (found === undefined)
+      throw fault('E_CHECKPOINT_IDENTITY', `missing or incomplete identity at ${this.gitdir}`)
     // biome-ignore format: identity format and full hash are one collision guard.
     if ((found as { schema?: unknown })?.schema !== 1 || (found as { workspaceHash?: unknown })?.workspaceHash !== identity.workspaceHash)
       throw fault('E_CHECKPOINT_IDENTITY', `repository prefix collision at ${this.gitdir}`)

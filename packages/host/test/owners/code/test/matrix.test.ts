@@ -1,5 +1,14 @@
+import { readFileSync } from 'node:fs'
 import { presets as basePresets } from '@agnes/base'
-import { loadAllPresets, PRESET_NAMES, type PresetDoc } from '@agnes/code'
+import {
+  createPromptOperation,
+  loadAllPresets,
+  loadPrompt,
+  PRESET_NAMES,
+  type PresetDoc,
+  type PromptDeps,
+} from '@agnes/code'
+import type { OpContext } from '@agnes/core'
 import { resolvePreset, toPresetView } from '@agnes/host'
 import { describe, expect, it } from 'vitest'
 
@@ -141,6 +150,7 @@ describe('preset matrix through the host resolver', () => {
         generate_image: 180000,
         generate_video: 900000,
       },
+      logical_changes: false,
     })
   })
 
@@ -206,5 +216,79 @@ describe('recipes no factory Profile template can select yet', () => {
       // Selecting them requires a Profile that names them; nothing in this package can.
       expect(() => resolvePreset(name, docs), name).not.toThrow()
     }
+  })
+})
+
+/**
+ * What the shipped recipes say to the model, compared byte for byte with a recording made before
+ * `standard` gained its delivery check and its rule on related changes. The recording keeps each section's text once and lists the
+ * sections of every recipe, the ones the bundled Superagent and Fusion plugins bring included.
+ */
+describe('the system prompt of every shipped recipe', () => {
+  const read = (path: string) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'))
+  const recorded = read('../../../fixtures/preset-system-prompts.json') as {
+    sections: Record<string, string>
+    presets: Record<string, string[]>
+  }
+  const all = { ...docs }
+  for (const plugin of ['superagent', 'fusion-x'])
+    for (const bundle of Object.values(read(`../../../../../${plugin}/package.json`).agnes.bundles))
+      Object.assign(all, (bundle as { presets: Record<string, PresetDoc> }).presets)
+  const deps: PromptDeps = {
+    adapters: {
+      platform: {
+        shell: () => 'posix',
+        snapshot: () => ({ os: 'linux', arch: 'x64' }),
+        capability: () => ({ level: 'full' }),
+      },
+    },
+  }
+  const sections = (name: string, disclosed: string[]) =>
+    createPromptOperation(deps).contribute?.({
+      session: {
+        key: 's',
+        d: {
+          runtime: { enforcement: () => ({ level: 'full', scope: [] }) },
+          cwd: '/w',
+          agnesVersion: '0.1.0',
+          clock: () => 0,
+        },
+      },
+      preset: toPresetView(resolvePreset(name, all).doc),
+      snapshot: { defs: [], byName: new Map() },
+      disclosed,
+      model: { slot: 'primary', route: 'r', model: 'm' },
+    } as unknown as OpContext)?.promptSections ?? []
+  const ADDED = ['standard', 'standard-windows']
+  const RELATED_CHANGES =
+    '- Make one logical change at a time; it may span several edits or files. Verify the change as a unit before moving on. Prefer the smallest change that works. Independent reads, searches and checks can be issued together in one reply.'
+
+  // The recording holds the recipe `minimal` was before it became a different one.
+  const compared = Object.keys(recorded.presets).filter((name) => name !== 'minimal')
+  it.each(compared)('%s sends the recorded prompt', (name) => {
+    let want = (recorded.presets[name] ?? []).map((id) => recorded.sections[id])
+    if (ADDED.includes(name)) {
+      const read = '- Read the file before editing it.\n'
+      want = want.map((text) => text?.replace(read, `${read}${RELATED_CHANGES}\n`))
+      want.push(loadPrompt('delivery-check'))
+      expect(want.join('\n').split(RELATED_CHANGES)).toHaveLength(2)
+    }
+    const got = sections(name, [name === 'ptc' ? 'run_code' : 'read'])
+    expect(got.map((section) => section.text)).toEqual(want)
+  })
+
+  it('groups related edits in standard and minimal only, so the others keep their edit text', () => {
+    const grouped = Object.keys(recorded.presets).filter(
+      (name) => toPresetView(resolvePreset(name, all).doc).tools.logicalChanges,
+    )
+    expect(grouped).toEqual(['standard', 'standard-windows', 'minimal'])
+  })
+
+  it('leaves the delivery check out of a request without tools', () => {
+    for (const name of ADDED)
+      expect(
+        sections(name, []).map((section) => section.id),
+        name,
+      ).toEqual(['persona', 'environment', 'tools-available', 'coding-doctrine'])
   })
 })

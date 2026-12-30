@@ -35,7 +35,9 @@ describe('author hook contracts', () => {
       | 'platform'
       | 'workspaceHooks'
       | 'unattended'
+      | 'offersTool'
     >()
+    expectTypeOf<HookContext['offersTool']>().toEqualTypeOf<((name: string) => boolean) | undefined>()
     // Hooks run on every kernel event: facts only, no capability probe (spec P2/P4).
     expectTypeOf<HookContext['platform']>().toEqualTypeOf<PlatformFacts>()
     expectTypeOf<HookContext['platform']>().not.toHaveProperty('capability')

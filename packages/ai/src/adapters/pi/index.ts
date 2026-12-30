@@ -31,7 +31,7 @@ import { invalidBadRequest, statedRetryAfterMs } from './errors.js'
 import { providerPayloadImageError, serializedPayloadBytes } from './input-limits.js'
 import { piLocalBounds } from './local-bounds.js'
 import { piLocalCount, renderedContext } from './local-count.js'
-import { failedBeforeConnect } from './network.js'
+import { discardedOutput, failedBeforeConnect, networkFailure } from './network.js'
 import { guardedApis, sendRefused } from './physical-send.js'
 import { preflight } from './preflight.js'
 import { privateOutputError, producerEvents } from './private-output.js'
@@ -50,6 +50,7 @@ import {
 } from './stream-watchdog.js'
 import { measuredWireTokens, PiTerminalEvidence, translateEvent, withResponse } from './translate.js'
 import { compatiblePayload, geminiToolSignatures, type PiStream, streamOverApi } from './wire.js'
+import { wireText } from './wire-text.js'
 
 /**
  * DEPLOYMENT NOTES — read these before deploying a route table, and carry them into the delivery
@@ -309,6 +310,7 @@ export class PiAdapter extends WireAdapter {
       return
     }
     const transforms: Array<{ event: string; ext: string }> = []
+    const added = { text: [] as string[] }
     if (
       dropThinking &&
       req.messages.some((m) => m.role === 'assistant' && m.content.some((c) => c.type === 'thinking'))
@@ -356,7 +358,7 @@ export class PiAdapter extends WireAdapter {
     const deadline = watchdog.deadline
     const retryBudgetExceeded = (delay: number) =>
       delay > DEFAULT_MAX_DELAY_MS || delay >= deadline - performance.now()
-    let emptyFailures = 0
+    const tooManyDiscarded = discardedOutput()
     let firstSeen = false
     const readTimeout = () =>
       firstSeen || firstTokenMs === undefined ? 'total timeout' : 'first token timeout'
@@ -399,7 +401,7 @@ export class PiAdapter extends WireAdapter {
       network.fetch,
       isOpenAIStream ? idleMs : undefined,
       captureMinimum,
-      { api: decl.api, route, req, localLimit, prefix, drained, signal: inner.signal },
+      { api: decl.api, route, req, localLimit, prefix, drained, signal: inner.signal, added },
       frames,
     )
     try {
@@ -576,6 +578,7 @@ export class PiAdapter extends WireAdapter {
               payloadError = providerPayloadImageError(payload, record.inputLimits)
               if (payloadError) throw new Error(payloadError)
               checkPayloadBytes(serializedPayloadBytes(payload))
+              added.text = wireText(payload)
             },
             ...(requestAuth?.apiKey === undefined ? {} : { apiKey: requestAuth.apiKey }),
             // pi-ai checks header-owned authentication in stream options before it
@@ -756,8 +759,7 @@ export class PiAdapter extends WireAdapter {
                 // separately, including output billed by the SDK without a corresponding delta.
                 const billedIncomplete =
                   event.type === 'error' && event.error.usage?.output > 0 && w.code === 'TRANSPORT'
-                if (billedIncomplete || provisional.length) emptyFailures++
-                if (emptyFailures >= 2) {
+                if ((billedIncomplete || provisional.length) && tooManyDiscarded(failures.has(wire))) {
                   yield { ...w, retryable: false }
                   return
                 }
@@ -822,8 +824,10 @@ export class PiAdapter extends WireAdapter {
             if (!knownUnsent && observed.status === 'not-sent') observed.status = 'unknown'
             initializationError = { ...event, retryable: false, ...response }
           } else if (event.retryable && canRetryFailure()) {
-            if (attemptWatch.idleExpired || provisional.length) emptyFailures++
-            if (emptyFailures >= 2) {
+            const dropped =
+              !attemptWatch.signal.aborted &&
+              (failures.has(wire) || networkFailure(error, 'stream') !== undefined)
+            if ((attemptWatch.idleExpired || provisional.length) && tooManyDiscarded(dropped)) {
               yield { ...event, retryable: false, ...response }
               return
             }
@@ -882,8 +886,8 @@ export class PiAdapter extends WireAdapter {
             yield { ...event, retryable: false }
             return
           }
-          if (provisional.length) emptyFailures++
-          if (emitted || !mayRetry || emptyFailures >= 2) {
+          const spent = provisional.length > 0 && tooManyDiscarded(false)
+          if (emitted || !mayRetry || spent) {
             yield { ...event, retryable: emitted || (attempt === 0 && this.maxRetries === 0 && !mayRetry) }
             return
           }

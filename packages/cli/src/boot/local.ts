@@ -59,6 +59,7 @@ import { createClient, memoryJournal } from '@agnes/sdk'
 import { packagedPackages } from '../../launch/packaged-host.js'
 import { resolveLaunchResources } from '../../launch/resources.js'
 import { BootError } from '../errors.js'
+import { runtimeBuildInfo } from '../runtime-update/build-info.js'
 import { resolveLocale } from '../tui/locale.js'
 import type { BootDeps, Booted, ParsedArgs } from '../types.js'
 import { profileNameFrom, readProfileInputs, resolveHome } from './inputs.js'
@@ -116,6 +117,10 @@ export type LocalBootDeps = BootDeps & {
    */
   safeMode?: boolean
   skillDecisionsDataDir?: string
+  /** Internal, composed by bootLocal from `--keep-background-jobs`. */
+  keepJobsOnClose?: boolean
+  /** Internal, composed by bootLocal from `--allow-bulk-delete`. */
+  allowBulkDelete?: boolean
   /**
    * Where the default loader keeps transpiled plugin source, instead of the profile's cacheDir (an
    * isolated one-shot run otherwise starts cold). Entries are checked against the current source.
@@ -219,6 +224,7 @@ export async function assembleLocalHost(
     },
     log: hostLogger(deps.log).warn,
   })
+  const { commit } = runtimeBuildInfo()
   host = await createHost(profile, {
     dataDir: profile.dataDir,
     profileDir: deps.runtimeDirectory ?? profileDir,
@@ -231,9 +237,12 @@ export async function assembleLocalHost(
     ...(deps.requestMedia ? { requestMedia: deps.requestMedia } : {}),
     ...(deps.refinementSave ? { refinementSave: deps.refinementSave } : {}),
     agnesVersion: deps.agnesVersion,
+    ...(commit ? { buildCommit: commit } : {}),
     ...(windowsNodeExecutable !== undefined ? { windowsNodeExecutable } : {}),
     ...(deps.extensionIsolation ? { extensionIsolation: deps.extensionIsolation } : {}),
     ...(deps.loader ? { loader: deps.loader } : await defaultPackages(deps, profile, profileDir, hostRoot)),
+    ...(deps.keepJobsOnClose ? { keepJobsOnClose: true } : {}),
+    ...(deps.allowBulkDelete ? { allowBulkDelete: true } : {}),
     ...(deps.signal ? { signal: deps.signal } : {}),
   })
   skillRefresh.set(host, local.refresh)
@@ -542,15 +551,17 @@ export async function bootLocal(p: ParsedArgs, deps: LocalBootDeps): Promise<Boo
   )
   let host: Host
   try {
-    const skillDeps = {
+    const flagDeps = {
       ...(p.safeMode ? { safeMode: true } : {}),
+      ...(p.keepBackgroundJobs ? { keepJobsOnClose: true } : {}),
+      ...(p.allowBulkDelete ? { allowBulkDelete: true } : {}),
       ...(p.ephemeral ? { skillDecisionsDataDir: dataDir(resolveHome(deps.env)) } : {}),
     }
     host = await assembleLocalHost(
       profile,
       profileName,
       cwd,
-      { ...deps, requestMedia, ...skillDeps },
+      { ...deps, requestMedia, ...flagDeps },
       bridge.prompter,
     )
     mediaHost = host

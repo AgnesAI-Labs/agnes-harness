@@ -884,6 +884,7 @@ it.each([
         highResolution: false,
         capture: { maxImagesPerModelRequest: 4, maxBytesPerImage: 1024, maxImageDimension: 1456 },
         maxInspections: 8,
+        nonRead: { maxImages: 4, maxPixels: 4096 },
       },
     },
     imageInputTokenFallback: (input) => {

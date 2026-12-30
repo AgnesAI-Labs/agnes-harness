@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { types as utilTypes } from 'node:util'
-import { isVerifiedInlineToolImage, type KernelOptions } from '@agnes/core'
+import { imageTokenBound, isVerifiedInlineToolImage, type KernelOptions } from '@agnes/core'
 import {
   decodeAttachmentData,
   deliveryDigest,
@@ -180,7 +180,9 @@ export function createToolMediaRuntime(
     ['maxImageDimension', 'maxBytesPerImage', 'maxImagesPerModelRequest'] as const,
   )
   const maxDimensionPerImage = highResolution ? 2048 : 1456
-  const maxSelectedImages = 4
+  // Files read in one step may use all eight places; other tools keep the budget of four.
+  const maxSelectedImages = 8
+  const nonRead = Object.freeze({ maxImages: 4, maxPixels: 4 * 1456 ** 2 })
   const maxManifestEntries = 100
   const runtime = composeProductionRequestMedia({
     readArtifact,
@@ -199,7 +201,7 @@ export function createToolMediaRuntime(
       maxBytesPerImage: MAX_TOOL_IMAGE_BYTES,
       maxDimensionPerImage,
       maxPixelsPerImage: maxDimensionPerImage ** 2,
-      maxSelectedBytes: maxSelectedImages * MAX_TOOL_IMAGE_BYTES,
+      maxSelectedBytes: 4 * MAX_TOOL_IMAGE_BYTES,
       maxSelectedPixels: maxSelectedImages * 1456 ** 2,
     },
   })
@@ -211,6 +213,7 @@ export function createToolMediaRuntime(
       highResolution,
       capture: screenshot,
       maxInspections: 8,
+      nonRead,
     }),
   })
 }
@@ -226,8 +229,8 @@ function decodedImage(data: string): Uint8Array | undefined {
 
 /**
  * Supplies Core's fail-closed image-budget fallback from the trusted Host boundary. The complete
- * serialized wire is used as a deliberately coarse upper bound (one token per JSON code unit), so
- * text, tools and user-inline images are all included. Persisted tool images are accepted only
+ * serialized wire is used as a deliberately coarse upper bound: one token per JSON code unit for text
+ * and tools, and `imageTokenBound` for each image in place of its data. Persisted tool images are accepted only
  * when their actual bytes and MIME types match the selected media manifest exactly.
  */
 export function createProductionImageInputTokenFallback(): ImageInputTokenFallback {
@@ -281,6 +284,8 @@ export function createProductionImageInputTokenFallback(): ImageInputTokenFallba
     }
     if (signal.aborted || typeof serialized !== 'string' || !Number.isSafeInteger(serialized.length))
       return null
-    return { tokens: Math.max(1, serialized.length), imageCount }
+    let tokens = serialized.length
+    for (const { data } of images) tokens += imageTokenBound(wire.model, data) - data.length
+    return { tokens, imageCount }
   }
 }

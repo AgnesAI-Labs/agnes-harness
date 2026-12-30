@@ -50,9 +50,17 @@ function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: stri
   const [importSource, setImportSource] = useState<string | null>(null)
   const [source, setSource] = useState<PluginSource | ''>('')
   const { snapshot, failed } = useCommunityDiscovery(view)
+  const [attempt, setAttempt] = useState(0)
+  const refreshMarket = () => {
+    setAttempt((current) => current + 1)
+    void view.refreshCommunityIndex()
+  }
   const showcases = useMemo(
-    () => new Map(snapshot?.showcases?.map((row) => [`community:${row.id}`, row])),
-    [snapshot?.showcases],
+    () => ({
+      byId: new Map(snapshot?.showcases?.map((row) => [`community:${row.id}`, row])),
+      attempt,
+    }),
+    [snapshot?.showcases, attempt],
   )
   const pages = usePushStack()
   const segment = pages.stack.find((id) => pluginPage(id)?.kind === 'market-overview')
@@ -85,7 +93,7 @@ function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: stri
   const [checks, setChecks] = useState(new Map<string, string>())
   const recordCheck = (key: string, target: string) =>
     setChecks((previous) => new Map(previous).set(key, target))
-  const filtered = !!(source || query || kind || unknown || updatesOnly)
+  const filtered = !!(source || query.trim() || kind || unknown || updatesOnly)
   const [favoritesOnly, setFavoritesOnly] = useState(false)
   const listKey = JSON.stringify([source, query, kind, unknown, updatesOnly, favoritesOnly])
   const favorites = useMarketPins(storageKey, t)
@@ -100,12 +108,13 @@ function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: stri
     [catalog, installed, source, kind, unknown],
   )
   const community = useMemo(
-    () => communityRows({ items: snapshot?.items, source, query, kind, unknown, locale }),
-    [snapshot?.items, source, query, kind, unknown, locale],
+    () => communityRows({ items: snapshot?.items, source, query, kind, unknown }),
+    [snapshot?.items, source, query, kind, unknown],
   )
   const { entries, communityInstallStates } = useMemo(
-    () => marketEntries(groups, community, installedById, communityCompatibilityKnown, filtered),
-    [groups, community, installedById, communityCompatibilityKnown, filtered],
+    () =>
+      marketEntries(groups, community, installedById, communityCompatibilityKnown, filtered, query, locale),
+    [groups, community, installedById, communityCompatibilityKnown, filtered, query, locale],
   )
   const featured = useMemo(() => {
     if (filtered || favoritesOnly || !snapshot?.featured?.length) return new Set<string>()
@@ -295,7 +304,7 @@ function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: stri
               label={t('refresh')}
               data-testid="market-refresh"
               disabled={refreshingCommunity}
-              onClick={() => void view.refreshCommunityIndex()}
+              onClick={refreshMarket}
             />
           ) : undefined
         }
@@ -315,7 +324,7 @@ function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: stri
             size="small"
             data-testid="market-refresh-retry"
             disabled={refreshingCommunity}
-            onClick={() => void view.refreshCommunityIndex()}
+            onClick={refreshMarket}
           >
             {t('skill.market.retry')}
           </Button>

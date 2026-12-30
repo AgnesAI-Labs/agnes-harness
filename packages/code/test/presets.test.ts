@@ -235,6 +235,7 @@ describe('standard.yaml', () => {
         'schedule_update',
         'schedule_delete',
       ],
+      logical_changes: true,
     })
     expect(doc.mcp).toEqual({ defer: true })
     // The permission is not the recipe's: sandbox, approval table and subagent isolation come from the
@@ -312,6 +313,7 @@ describe('standard.yaml', () => {
       'environment',
       'tools-available',
       'coding-doctrine',
+      'delivery-check',
     ])
     expect((doc.model as { contract_id: string }).contract_id).toBe('agnes-model-contract@v1')
   })

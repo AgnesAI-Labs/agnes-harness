@@ -124,6 +124,8 @@ export type SeamAdaptersView = {
     namespace(name: string): PersistenceMetadataNamespace
   }
   prompter?: Prompter
+  /** Commands run on another machine, so what this one reports about itself does not apply to them. */
+  remoteExec?: true
 }
 
 /** Seven fields. A seam reads the two or three it needs; none of them has a safe default. */
@@ -223,6 +225,8 @@ export type SeamInitContext = {
   childControl?: ChildWorktreePort
   /** Present only after seam assembly; ecosystem extensions must not substitute adapters.exec. */
   sandbox?: SandboxSeam
+  /** The Host was asked to leave its background jobs running when a session closes. */
+  keepJobsOnClose?: boolean
   /** Connects the refinement tools to the host's managed refinement; supplied only to agnes/refine. */
   refinementRuns?: ConnectRefinement
   /**

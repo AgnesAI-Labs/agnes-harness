@@ -341,6 +341,12 @@ describe('main', () => {
     expect(h.out()).toBe('')
   })
 
+  it('--prompt-file is refused where a person types the prompt', async () => {
+    const h = harness(scratch(), { stdin: true, stdout: true })
+    expect(await main(['--prompt-file', 'task.txt'], h.io, h.boot)).toBe(2)
+    expect(h.err()).toContain('--prompt-file is supported only with -p')
+  })
+
   it('does not echo a credential embedded in an unknown Computer Use flag', async () => {
     const h = harness(scratch())
     const secret = 'S3CR3T_MARKER'

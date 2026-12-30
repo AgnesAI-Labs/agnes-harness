@@ -32,14 +32,12 @@ const withoutDefaultPolicy = (doc: PresetDoc): PresetDoc => {
 }
 
 describe('permission overlays preserve real recipe documents', () => {
-  const names = Object.keys(golden).filter((name) => name !== 'base')
+  // minimal is a different recipe now, not a revision of the legacy one; it has its own test below.
+  const names = Object.keys(golden).filter((name) => name !== 'base' && name !== 'minimal')
 
   it.each(names)('%s preserves the legacy document except for explicit product revisions', (name) => {
     const resolved = resolvePreset(name, docs)
     const expected = golden[name]!.doc
-    // minimal sat on L0 with allow; it now takes the permission's L1. That is the one intended change.
-    const intended =
-      name === 'minimal' ? { sandbox: { level: 'L1', on_unavailable: 'allow-if-unimplemented' } } : {}
     const want = withoutDefaultPolicy(expected) as Record<string, unknown>
     const got = withoutDefaultPolicy(resolved.doc) as Record<string, unknown>
     expect(got).not.toHaveProperty('recovery')
@@ -77,7 +75,12 @@ describe('permission overlays preserve real recipe documents', () => {
       const environment = model.prompt_sections.indexOf('environment')
       expect(environment).toBeGreaterThanOrEqual(0)
       model.prompt_sections.splice(environment + 1, 0, 'tools-available')
-      const core = (want.tools as { core: string[] }).core
+      // standard, and the Windows recipe that takes its list, end with the delivery check.
+      if (name.startsWith('standard')) model.prompt_sections.push('delivery-check')
+      // The same two ask for related changes in one edit; the others say they do not.
+      const tools = want.tools as { core: string[]; logical_changes?: boolean }
+      tools.logical_changes = name.startsWith('standard')
+      const { core } = tools
       const todo = core.indexOf('todo')
       if (todo >= 0) core.splice(todo + 1, 0, 'update_plan')
       const ask = core.indexOf('ask_user_question')
@@ -86,21 +89,36 @@ describe('permission overlays preserve real recipe documents', () => {
       const present = core.indexOf('present')
       if (present >= 0) core.splice(present + 1, 0, 'generate_image', 'generate_video')
     }
-    if (name === 'minimal') {
-      // The tool allowlist moved from a composition entry to the preset's own `tools.allow`.
-      expect(got.tools).toMatchObject({ allow: ['read', 'grep', 'find', 'ls'] })
-      delete (got.tools as Record<string, unknown>).allow
-      delete want.composition
-      expect(got.sandbox).toMatchObject(intended.sandbox as object)
-      delete got.sandbox
-      delete want.sandbox
-      // minimal inherits base (no command table) and now takes the permission's.
-      delete got.approval
-      delete want.approval
-      delete got.subagent
-      delete want.subagent
-    }
     expect(got).toEqual(want)
+  })
+
+  it('minimal is base with ten tools, its own prompt and no subagents', () => {
+    const { doc } = resolvePreset('minimal', docs)
+    const { doc: standard } = resolvePreset('standard', docs)
+    const base = resolvePreset('base', docs).doc as unknown as Record<string, Record<string, unknown>>
+    const ten = 'shell read write edit grep find ls job_output job_list job_kill'.split(' ')
+    const timeouts = base.tools?.timeouts as Record<string, number>
+    expect(doc.model).toEqual({
+      ...base.model,
+      // The model slots are the product's, as in standard.
+      route: (standard.model as Record<string, unknown>).route,
+      contract_id: (standard.model as Record<string, unknown>).contract_id,
+      prompt_sections: ['persona', 'environment', 'tools-direct', 'coding-doctrine', 'delivery-check'],
+      untrusted_envelope: false,
+      unattended: 'result',
+    })
+    expect(doc.tools).toEqual({
+      ...base.tools,
+      core: ten,
+      allow: ten,
+      logical_changes: true,
+      collapse_repeated_output: true,
+      timeouts: { ...timeouts, shell: 1_800_000 },
+    })
+    expect(doc.subagent).toMatchObject({ max_depth: 0, max_fan_out: 1 })
+    // What a session may do stays with its permission: minimal states neither.
+    expect(doc.sandbox).toEqual(standard.sandbox)
+    expect(doc.approval).toEqual(standard.approval)
   })
 
   it('keeps the frozen baseline untouched and permission-less', () => {

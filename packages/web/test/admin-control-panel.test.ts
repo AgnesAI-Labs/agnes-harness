@@ -1266,7 +1266,9 @@ it.each([
     )
     expect(names).toEqual(expected)
     const minimal = options().find((option) => option.textContent?.startsWith('Minimal tools'))
-    expect(minimal?.getAttribute('title') ?? null).toBe(ids.includes('minimal') ? 'Read tools only' : null)
+    expect(minimal?.getAttribute('title') ?? null).toBe(
+      ids.includes('minimal') ? 'Files and commands; no web, plugins or subagents' : null,
+    )
     await act(async () => options().at(-1)?.click())
     expect(onPreset).toHaveBeenLastCalledWith('ptc')
     // 「Default」 sends no preset, so the session follows the administrator default.

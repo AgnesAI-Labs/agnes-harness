@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { fakeModel } from '@agnes/ai/testkit'
 import { operations as codeOperations } from '@agnes/code'
 import { createPrivateDirectorySync, createPrivateFileSync } from '@agnes/system-node'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   type CapturedRequest,
   createTestHost,
@@ -31,24 +31,31 @@ function writeWireCredential(dataDir: string): string {
   return credentials
 }
 
-/** The request's conversation parts, the request-only time note last. */
+const LIMIT = 600_000
+/** Seconds into the limit at the second and third request: 55 s and 45 s left, both in the window. */
+const ELAPSED = [545, 555]
+
+/** The request's conversation parts, in order. */
 const messageParts = (request: CapturedRequest) =>
   renderedParts(request).filter((part) => /^(?:messages|input)\[\d+\]$/u.test(part.key))
 
+afterEach(() => {
+  vi.useRealTimers()
+})
+
 describe('a timed turn on the provider wire', () => {
   it.each(apis)(
-    '%s stays silent before the low-time window, then ends each request with [turn time] without breaking the cached history prefix',
+    '%s sends the last minute\u2019s figures as history: each request repeats the whole one before it',
     async (api) => {
+      const started = Date.now()
+      vi.useFakeTimers({ toFake: ['Date'], now: started })
       const dataDir = mkdtempSync(join(tmpdir(), 'agnes-wire-turn-time-'))
       writeFileSync(join(dataDir, 'probe.txt'), 'fixture file body')
       const credentials = writeWireCredential(dataDir)
-      let now = Date.now()
       let requests = 0
       const capture = await startWireCapture(() => {
-        requests++
-        if (requests === 1)
-          now += 550_000 // Enter the <= 60 s warning window for requests 2 and 3.
-        else if (requests === 2) now += 15_000
+        const elapsed = ELAPSED[requests++]
+        if (elapsed !== undefined) vi.setSystemTime(started + elapsed * 1000)
         return requests < 3
           ? { toolCall: { name: 'read', args: { path: 'probe.txt' } } }
           : { text: 'fixture done' }
@@ -76,36 +83,38 @@ describe('a timed turn on the provider wire', () => {
         })
         try {
           const session = await host.createSession({ cwd: dataDir })
-          session.d.clock = () => now
           await session.enqueue('next-turn', {
             content: [{ type: 'text', text: 'Read probe.txt twice.' }],
             actor: session.d.actor,
             kind: 'prompt',
-            timeLimitMs: 600_000,
+            timeLimitMs: LIMIT,
           })
           await expect(
             session.run({ until: 'turn-end', signal: new AbortController().signal }),
           ).resolves.toMatchObject({ reason: 'completed' })
           expect(capture.requests).toHaveLength(3)
-          for (const [i, request] of capture.requests.entries()) {
-            const parts = messageParts(request)
-            const inWindow = i >= 1
-            if (!inWindow) {
-              expect(parts.some((part) => part.bytes.includes('[turn time]'))).toBe(false)
-            } else {
-              expect(parts.at(-1)?.bytes).toContain('[turn time]')
-              expect(parts.slice(0, -1).some((part) => part.bytes.includes('[turn time]'))).toBe(false)
-              if (api === 'anthropic-messages') {
-                // The breakpoint sits on the last history message, never on the request-only note.
-                const messages = (request.body as { messages: unknown[] }).messages
-                expect(JSON.stringify(messages.at(-1))).not.toContain('cache_control')
-                expect(JSON.stringify(messages.at(-2))).toContain('cache_control')
-              }
+          const [first, second, third] = capture.requests as [
+            CapturedRequest,
+            CapturedRequest,
+            CapturedRequest,
+          ]
+          expect(first.raw).not.toContain('[turn time]')
+          expect(messageParts(second).at(-1)?.bytes).toContain('about 50s left')
+          expect(messageParts(third).at(-1)?.bytes).toContain('about 40s left')
+          // The whole request is the next one's prefix, the figure included.
+          expectExtends(first, second)
+          expectExtends(second, third)
+          if (api === 'anthropic-messages')
+            for (const request of capture.requests) {
+              // The figure is history, so the cache breakpoint may sit on it.
+              const messages = (request.body as { messages: unknown[] }).messages
+              expect(JSON.stringify(messages.at(-1))).toContain('cache_control')
             }
-            const next = capture.requests[i + 1]
-            if (next)
-              expectExtends(request, next, { throughMessage: inWindow ? parts.length - 1 : parts.length })
-          }
+          // What went out on the wire is on the ledger.
+          const written = (await session.scan({ type: 'user/message', limit: 100 })).filter((row) =>
+            JSON.stringify(row.data).includes('[turn time]'),
+          )
+          expect(written).toHaveLength(2)
         } finally {
           await host.close()
         }

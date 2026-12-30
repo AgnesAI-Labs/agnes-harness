@@ -1,6 +1,6 @@
 import { CoreError } from '@agnes/core-common/types'
 import { acceptHookResult } from '@agnes/core-effects/effects/tool-dispatch'
-import type { HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
+import type { HookContext, HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
 import { inspectJsonData, type JsonValue } from '@agnes/protocol'
 import { checkDelivery } from '../loop/delivery.js'
 import type { HookSnapshot } from '../registry/hooks.js'
@@ -202,12 +202,13 @@ export class SessionHookPort implements HookPort {
     return this.inputs.turnStoppingScope ? this.inputs.turnStoppingScope(dispatch) : dispatch(context.signal)
   }
 
-  async refreshContext(base: PromptSection[]) {
-    return this.context(base, true)
+  async refreshContext(base: PromptSection[], offersTool?: HookContext['offersTool']) {
+    return this.context(base, offersTool, true)
   }
 
   async context(
     base: PromptSection[],
+    offersTool?: HookContext['offersTool'],
     refreshOnly = false,
   ): Promise<{ sections: PromptSection[]; additionalContext: string; untrustedContext: string }> {
     const registrations = this.snapshot().entries('context')
@@ -231,7 +232,7 @@ export class SessionHookPort implements HookPort {
           surfaceDigest: this.inputs.surfaceDigest(),
           getSurface: () => this.inputs.surface(),
         }),
-        this.inputs.context(),
+        { ...this.inputs.context(), ...(offersTool ? { offersTool } : {}) },
         {
           snapshot: { entries: () => [registration] },
           accept: (value, source) => {

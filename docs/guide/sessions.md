@@ -207,8 +207,11 @@ or JPEG for visual inspection. Without an available vision route, the session ke
 text and references and skips reading optional pixels.
 
 Where access permits, Agnes selects up to four tool images per request from the three most
-recent tool results with eligible images. Inline images from older sessions and images
-linked to artifacts share these limits and retain their order within each result.
+recent tool results with eligible images. When a step reads image files with `read`, the images
+of that step are sent together instead, up to eight, as far as the model's context window and its
+limit per message allow. They stay until a later step returns an image. The first requests with a
+new image from you leave them out until the model has replied. Inline images from older sessions and images linked to artifacts
+share these limits and retain their order within each result.
 After a stream interruption, Agnes can add a recovery note and retry with the same
 tool images, even after reopening the session. If no inline images were sent, the retry
 keeps that selection empty. If the original images cannot be verified or no longer fit

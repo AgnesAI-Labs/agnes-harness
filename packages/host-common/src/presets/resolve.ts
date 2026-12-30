@@ -92,6 +92,19 @@ function applyPermission(
 }
 
 /**
+ * Leaving out the untrusted envelope is not inherited: a preset says so itself or keeps it. A file in
+ * the workspace may not say so, and extending a preset that does must not be a way around that.
+ */
+function ownEnvelope(merged: PresetDoc, own: PresetDoc | undefined): PresetDoc {
+  const field = 'untrusted_envelope'
+  const model = merged.model as Record<string, unknown> | undefined
+  if (model?.[field] === undefined || Object.hasOwn((own?.model as object | undefined) ?? {}, field))
+    return merged
+  const { [field]: _inherited, ...rest } = model
+  return { ...merged, model: rest }
+}
+
+/**
  * Walks `extends` to the deepest base, merges downwards, applies the permission overlay and hashes
  * what came out.
  */
@@ -142,7 +155,7 @@ export function resolvePreset(
   }
   const { doc: layered, permission } = applyPermission(
     name,
-    mergePresets(chain),
+    ownEnvelope(mergePresets(chain), docs[name]),
     chain,
     docs,
     opts.permission,

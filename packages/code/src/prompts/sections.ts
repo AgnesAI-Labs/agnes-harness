@@ -55,7 +55,13 @@ export const PROMPT_SECTIONS: ReadonlyArray<PromptSectionSpec> = validateSection
   { id: 'mcp:tool-review', order: 119, source: 'dynamic', owner: 'base' },
   // Live repository rules contributed by the official context-rules extension.
   { id: 'agents-md', order: 120, source: 'dynamic', owner: 'base' },
+  // Takes the place of tools-available for a recipe whose tool list is fixed.
+  { id: 'tools-direct', order: 124, source: 'dynamic', owner: 'code' },
+  // Where a memory limit can be read: the container's limits and a kernel memory kill, from the official jobs extension.
+  { id: 'jobs:container-limits', order: 126, source: 'dynamic', owner: 'base' },
+  { id: 'jobs:oom', order: 127, source: 'dynamic', owner: 'base' },
   { id: 'coding-doctrine', order: 130, source: 'file', owner: 'code' },
+  { id: 'delivery-check', order: 135, source: 'file', owner: 'code' },
   { id: 'code-doctrine', order: 140, source: 'file', owner: 'code' },
   { id: 'tools:sdk', order: 150, source: 'dynamic', owner: 'code' },
   // Skill routing catalog. It is a context-hook section, not additionalContext: the shared

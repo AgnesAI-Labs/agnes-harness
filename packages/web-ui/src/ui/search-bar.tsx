@@ -50,7 +50,8 @@ export function SearchBar({
           {...(onChange ? { onChange: (event) => onChange(event.target.value) } : {})}
           onKeyDown={(event) => {
             inputProps?.onKeyDown?.(event)
-            if (event.defaultPrevented) return
+            if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)
+              return
             if (event.key === 'Escape' && onChange && value) {
               event.preventDefault()
               event.stopPropagation()

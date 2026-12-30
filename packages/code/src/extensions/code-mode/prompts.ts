@@ -41,7 +41,7 @@ function section(id: string, text: string): PromptSection {
     order: sectionOrder(id),
     text,
     source:
-      id === 'persona' || id.endsWith('doctrine') || id === 'channel-style'
+      id === 'persona' || id.endsWith('doctrine') || id === 'delivery-check' || id === 'channel-style'
         ? `${SOURCE}/prompts/${id}.md`
         : SOURCE,
   }
@@ -123,7 +123,15 @@ export function createPromptOperation(deps: PromptDeps): Operation {
               : ''),
         ),
       ]
-      sections.push(section('tools-available', renderTools(ctx.disclosed)))
+      // A recipe with a fixed tool list lists tools-direct, which does not teach tool discovery.
+      sections.push(
+        declared?.includes('tools-direct')
+          ? section(
+              'tools-direct',
+              ctx.disclosed.length ? loadPrompt('tools-direct') : renderTools(ctx.disclosed),
+            )
+          : section('tools-available', renderTools(ctx.disclosed)),
+      )
       // The code preset offers run_code alone, and the general working rules are written for an
       // agent that edits and runs things directly.
       if (ctx.preset.disclosure !== 'code')
@@ -138,6 +146,9 @@ export function createPromptOperation(deps: PromptDeps): Operation {
               : loadPrompt('coding-doctrine'),
           ),
         )
+      // Without tools there is no file to deliver.
+      if (declared?.includes('delivery-check') && ctx.disclosed.length > 0)
+        sections.push(section('delivery-check', loadPrompt('delivery-check')))
       // Keyed on the tool actually being offered rather than on the preset asking for it: the whole
       // section is instructions for calling run_code, and a session assembled without that tool
       // would be told how to use something it does not have.

@@ -131,7 +131,7 @@ export function withCommandFloor(
   pathScope?: CommandPathScope,
   declaredMetaOf: DeclaredMetaOf = () => undefined,
   commandRulesOn: CommandRulesOn = () => false,
-  shell: () => 'posix' | 'powershell' = () => 'posix',
+  shell: () => 'posix' | 'powershell' | undefined = () => 'posix',
 ): ToolPolicy {
   const floored: ToolPolicy = {
     ...policy,
@@ -188,7 +188,7 @@ export function sessionCommandFloor(
   pathScope?: CommandPathScope,
   declaredMetaOf: DeclaredMetaOf = () => undefined,
   commandRulesOn: CommandRulesOn = () => false,
-  shell: () => 'posix' | 'powershell' = () => 'posix',
+  shell: () => 'posix' | 'powershell' | undefined = () => 'posix',
 ) {
   const floored = new WeakMap<ToolPolicy, Map<string, ToolPolicy>>()
   return (policy: ToolPolicy, rules: readonly PolicyRule[] | undefined): ToolPolicy => {

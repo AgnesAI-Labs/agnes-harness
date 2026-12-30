@@ -1,13 +1,20 @@
 import { resolve } from 'node:path'
 import { ToolRegistry } from '@agnes/core'
 import { actor, fakeProvider, openSession, readTool, textTurn, toolTurn } from '@agnes/core/testkit'
-import type { HookContext, ServiceContext, ToolResult } from '@agnes/extension-api'
+import type {
+  HookContext,
+  ProcessExit,
+  ProcessOutput,
+  ServiceContext,
+  ToolResult,
+} from '@agnes/extension-api'
 import { validateMethod } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
-import { createJobTools, jobHooks } from '../src/index.js'
+import type { ShellJobView } from '../src/child-jobs.js'
+import { createJobTools, jobHooks, jobLine, jobListText } from '../src/index.js'
 import { createPtyTools } from '../src/pty-tools.js'
-import { SHELL_IDLE_MS, ShellJobs, TERMINAL_IDLE_MS } from '../src/registry.js'
+import { type JobFacts, SHELL_IDLE_MS, ShellJobs, TERMINAL_IDLE_MS } from '../src/registry.js'
 import { createJobsServices } from '../src/services.js'
 import { runShellJob } from '../src/shell.js'
 
@@ -404,33 +411,50 @@ it('keeps backend origin, isolates controls and reports slow or capped output wi
   }
 })
 
-it('retains failed cleanup for explicit retry instead of discarding the owned handle', async () => {
-  const jobs = new ShellJobs(),
-    ctx = fakeToolContext({ sessionKey: 'cleanup-retry', cwd: resolve('/work/proj') })
-  let finish!: (exit: import('@agnes/extension-api').ProcessExit) => void
-  let failing = true
-  ctx.sandbox.openProcess = async () => ({
-    enforcement: { level: 'none', scope: [] },
-    exited: new Promise((resolve) => {
-      finish = resolve
-    }),
-    onOutput: () => () => {},
-    write: async () => {},
-    resize: async () => {},
-    signal: async () => {},
-    close: async () => {
-      if (failing) throw new Error('cleanup failed')
-    },
-  })
-  const job = await jobs.start('server', ctx.cwd, ctx)
-  finish({ code: 0, error: new Error('cleanup failed') })
-  expect((await jobs.wait(ctx, job.id, 10)).status).toBe('failed')
-  await expect(jobs.closeSession(ctx.session.key)).rejects.toThrow('job shutdown failed')
-  expect(jobs.list(ctx)).toHaveLength(1)
-  failing = false
-  await jobs.closeSession(ctx.session.key)
-  expect(jobs.list(ctx)).toEqual([])
-})
+it.each(['before shutdown', 'during shutdown', 'during job_kill', 'during idle cleanup'])(
+  'retains failed cleanup when a process exits %s',
+  async (timing) => {
+    const jobs = new ShellJobs(),
+      ctx = fakeToolContext({ sessionKey: 'cleanup-retry', cwd: resolve('/work/proj') })
+    let finish!: (exit: import('@agnes/extension-api').ProcessExit) => void
+    let failing = true
+    const failExit = () => finish({ code: 0, error: new Error('cleanup failed') })
+    ctx.sandbox.openProcess = async () => ({
+      enforcement: { level: 'none', scope: [] },
+      exited: new Promise((resolve) => {
+        finish = resolve
+      }),
+      onOutput: () => () => {},
+      write: async () => {},
+      resize: async () => {},
+      signal: async () => {},
+      close: async () => {
+        if (failing && timing !== 'before shutdown') failExit()
+        if (failing) throw new Error('cleanup failed')
+      },
+    })
+    const job =
+      timing === 'during idle cleanup'
+        ? await jobs.openTerminal(ctx, 'bash', ctx.cwd, undefined, false)
+        : await jobs.start('server', ctx.cwd, ctx)
+    if (timing === 'before shutdown') {
+      failExit()
+      expect((await jobs.wait(ctx, job.id, 10)).status).toBe('failed')
+      // It may still hold a process, so the job list keeps naming it as a job in use.
+      expect(jobs.listFacts(ctx)).toMatchObject([{ alive: true, view: { status: 'failed' } }])
+    }
+    if (timing === 'during idle cleanup') await jobs.closeIdle(Date.now() + SHELL_IDLE_MS + 1000)
+    else if (timing === 'during job_kill')
+      await expect(jobs.kill(ctx, job.id)).rejects.toThrow('cleanup failed')
+    else await expect(jobs.closeSession(ctx.session.key)).rejects.toThrow('job shutdown failed')
+    expect(jobs.listFacts(ctx)).toMatchObject([{ alive: true, view: { status: 'failed', code: -1 } }])
+    expect(jobs.completions(ctx)).toMatchObject([{ id: job.id, status: 'failed', code: -1 }])
+    failing = false
+    await jobs.closeSession(ctx.session.key)
+    expect(jobs.list(ctx)).toEqual([])
+    await jobs.dispose()
+  },
+)
 
 it('runs a human one-shot command with output, exit codes, a timeout kill and no model-context completion', async () => {
   vi.useFakeTimers()
@@ -483,7 +507,7 @@ it('runs a human one-shot command with output, exit codes, a timeout kill and no
     (await control!.handler({ operation: 'run', ...input } as never, ctx)) as { id: string }
   try {
     const ok = await run({ command: 'ls -la' })
-    expect(procs[0]).toMatchObject({ argv: ['sh', '-c', 'ls -la'], cwd: tool.cwd })
+    expect(procs[0]).toMatchObject({ argv: ['bash', '-c', 'ls -la'], cwd: tool.cwd })
     expect(ok).toMatchObject({ owner: 'human', kind: 'shell', status: 'running', command: 'ls -la' })
     procs[0]!.emit('stdout', 'hello\n')
     procs[0]!.emit('stderr', 'warn\n')
@@ -552,13 +576,26 @@ it('runs a human one-shot command with output, exit codes, a timeout kill and no
 })
 
 function fakeProcesses(tool: ReturnType<typeof fakeToolContext>) {
-  const opened: { argv: readonly string[]; script: string; closed: boolean }[] = []
+  const opened: {
+    argv: readonly string[]
+    script: string
+    closed: boolean
+    end(code: number): Promise<void>
+  }[] = []
   tool.sandbox.openProcess = async (request) => {
-    let end!: () => void
+    let end!: (code: number) => void
     const exited = new Promise<{ code: number }>((resolve) => {
-      end = () => resolve({ code: 0 })
+      end = (code) => resolve({ code })
     })
-    const record = { argv: request.argv, script: '', closed: false }
+    const record = {
+      argv: request.argv,
+      script: '',
+      closed: false,
+      async end(code: number) {
+        end(code)
+        await new Promise((settled) => setTimeout(settled, 0))
+      },
+    }
     opened.push(record)
     return {
       enforcement: { level: 'none', scope: [] },
@@ -571,7 +608,7 @@ function fakeProcesses(tool: ReturnType<typeof fakeToolContext>) {
       signal: async () => {},
       close: async () => {
         record.closed = true
-        end()
+        end(-1)
       },
     }
   }
@@ -614,8 +651,319 @@ it('runs a model command with its input at /dev/null, so a prompt fails instead 
   const opened = fakeProcesses(tool)
   try {
     await jobs.start('npm init', tool.cwd, tool)
-    expect(opened.at(-1)?.argv).toEqual(['sh', '-s'])
+    expect(opened.at(-1)?.argv).toEqual(['bash', '--noprofile', '--norc', '-s'])
     expect(opened.at(-1)?.script).toContain("eval 'npm init' </dev/null")
+  } finally {
+    await jobs.dispose()
+  }
+})
+
+it('starts a command with sh only where bash is not installed, and never for a shell that was asked for', async () => {
+  const jobs = new ShellJobs(),
+    tool = fakeToolContext({ cwd: resolve('/work/proj') })
+  const opened = fakeProcesses(tool)
+  const open = tool.sandbox.openProcess!
+  let code = 'ENOENT'
+  tool.sandbox.openProcess = async (request) => {
+    if (request.argv[0] === 'bash') throw Object.assign(new Error('spawn bash'), { code })
+    return open(request)
+  }
+  const call = (toolUseId: string) => ({ ...tool, session: { ...tool.session, toolUseId } })
+  try {
+    await jobs.start('echo ok', tool.cwd, call('model'))
+    await jobs.run(tool, 'echo ok', 1000)
+    expect(opened.map((process) => process.argv)).toEqual([
+      ['sh', '-s'],
+      ['sh', '-c', 'echo ok'],
+    ])
+    expect(opened[0]?.script).toContain("eval 'echo ok' </dev/null")
+    await expect(jobs.start('echo ok', tool.cwd, call('named'), 'bash')).rejects.toMatchObject({ code })
+    // Any other failure may have started the command, so it is not started a second time.
+    code = 'EACCES'
+    await expect(jobs.start('echo ok', tool.cwd, call('refused'))).rejects.toMatchObject({ code })
+    await expect(jobs.run(tool, 'echo ok', 1000)).rejects.toMatchObject({ code })
+    expect(opened).toHaveLength(2)
+  } finally {
+    await jobs.dispose()
+  }
+})
+
+it.each<[string, Partial<ProcessExit>, string, string | undefined, boolean]>([
+  ['simply ends', {}, '', undefined, false],
+  ['prints more than is captured', {}, 'x'.repeat(5 * 1024 * 1024), undefined, true],
+  ['leaves its output held by another process', { detachedOutput: true }, '', undefined, true],
+  ['is refused something by the sandbox', { sandboxDenial: 'permission' }, '', undefined, true],
+  ['runs in PowerShell', {}, '', 'pwsh', true],
+])('decides whether a query that exits 1 has failed: it %s', async (_name, exit, output, shell, failed) => {
+  const jobs = new ShellJobs(),
+    tool = fakeToolContext({ cwd: resolve('/work/proj') })
+  let listener: (chunk: ProcessOutput) => void = () => {}
+  tool.sandbox.openProcess = async () => ({
+    enforcement: { level: 'none', scope: [] },
+    exited: new Promise<ProcessExit>((done) =>
+      setTimeout(() => {
+        if (output) listener({ stream: 'stdout', text: output })
+        done({ code: 1, ...exit })
+      }, 0),
+    ),
+    onOutput: (fn) => {
+      listener = fn
+      return () => {}
+    },
+    write: async () => {},
+    resize: async () => {},
+    signal: async () => {},
+    close: async () => {},
+  })
+  try {
+    const args = { command: 'diff a b', persistent: false, ...(shell ? { shell: shell as 'pwsh' } : {}) }
+    const result = await runShellJob(jobs, args, tool)
+    expect(result.isError === true).toBe(failed)
+    expect(JSON.stringify(result.content).includes('Command failed')).toBe(failed)
+    expect(result.details).toMatchObject({ exitCode: 1 })
+  } finally {
+    await jobs.dispose()
+  }
+})
+
+const listCwd = resolve('/work/proj')
+const listNow = 1_000_000
+const facts = ({
+  view,
+  ...over
+}: Partial<Omit<JobFacts, 'view'>> & { view?: Partial<ShellJobView> } = {}) => {
+  const running = view?.status === 'running'
+  return {
+    view: {
+      id: 'job-1',
+      owner: 'agent',
+      ownerSessionId: 's',
+      kind: 'shell',
+      command: 'make test',
+      cwd: listCwd,
+      status: 'completed',
+      code: running ? null : 0,
+      stdout: '',
+      stderr: '',
+      truncated: false,
+      ...view,
+    },
+    alive: running,
+    readOnly: false,
+    shownInline: false,
+    startedAt: listNow - 260_000,
+    ...(running ? {} : { endedAt: listNow - 1000 }),
+    ...over,
+  } satisfies JobFacts
+}
+
+it.each<[string, JobFacts, string]>([
+  ['a running command', facts({ view: { status: 'running' } }), 'job-1 running 4m20s make test'],
+  ['a failed command', facts({ view: { status: 'failed', code: 2 } }), 'job-1 failed exit=2 make test'],
+  // -1 is the registry's unknown code, so it is not shown as an exit code.
+  ['a stopped command', facts({ view: { status: 'killed', code: -1 } }), 'job-1 killed make test'],
+  [
+    'a persistent shell',
+    facts({ view: { kind: 'shell-session', status: 'running', command: 'bash' } }),
+    'job-1 shell-session running 4m20s bash',
+  ],
+  [
+    'a terminal',
+    facts({ view: { kind: 'pty', status: 'running', command: 'python3' } }),
+    'job-1 pty running 4m20s python3',
+  ],
+  [
+    'a command in a subdirectory',
+    facts({ view: { cwd: resolve(listCwd, 'web'), command: 'npm test' } }),
+    'job-1 completed exit=0 in web npm test',
+  ],
+  // `shell` passes a relative cwd on as it was given.
+  [
+    'a command given a relative directory',
+    facts({ view: { cwd: 'web', command: 'npm test' } }),
+    'job-1 completed exit=0 in web npm test',
+  ],
+  [
+    'a command outside the session directory',
+    facts({ view: { cwd: resolve('/work/other'), command: 'npm test' } }),
+    `job-1 completed exit=0 in ${resolve('/work/other')} npm test`,
+  ],
+  [
+    'a command that ended before the processes it backgrounded',
+    facts({ view: { status: 'running', foregroundCode: 0, command: 'sleep 30 & echo ok' } }),
+    'job-1 running 4m20s (command ended exit=0, its background processes still run) sleep 30 & echo ok',
+  ],
+  [
+    'a descendant that cannot be stopped from here',
+    facts({
+      view: { kind: 'child', status: 'running', command: 'agent', childLabel: 'review the  diff' },
+      readOnly: true,
+    }),
+    'job-1 child running 4m20s (view only) review the diff',
+  ],
+  // Only a job the user started says so; the model's own jobs carry no mark.
+  [
+    'a terminal the user opened',
+    facts({ view: { owner: 'human', kind: 'pty', status: 'running', command: 'bash' } }),
+    'job-1 pty running 4m20s (opened by the user) bash',
+  ],
+  // An idle child waits for its next turn: it has neither ended nor been running since it started.
+  [
+    'an idle child',
+    facts({ view: { kind: 'child', command: 'agent', childStatus: 'idle' }, alive: true }),
+    'job-1 child idle agent',
+  ],
+  ['a multi-line command', facts({ view: { command: 'a\n  b\tc' } }), 'job-1 completed exit=0 a b c'],
+  [
+    'a user command with a credential longer than the preview',
+    facts({ view: { owner: 'human', command: 'password=' + 'x'.repeat(150) + ' serve' } }),
+    'job-1 completed exit=0 (opened by the user) password=[REDACTED] serve',
+  ],
+  [
+    'a long command',
+    facts({ view: { command: 'x'.repeat(121) } }),
+    `job-1 completed exit=0 ${'x'.repeat(120)}…`,
+  ],
+  [
+    'a 120-character command',
+    facts({ view: { command: '😀'.repeat(120) } }),
+    `job-1 completed exit=0 ${'😀'.repeat(120)}`,
+  ],
+])('writes %s on one line', (_name, job, line) => {
+  expect(jobLine(job, listCwd, listNow)).toBe(line)
+})
+
+it('lists every job still in use and the five that finished last', () => {
+  const text = (jobs: JobFacts[]) => jobListText(jobs, listCwd, listNow)
+  expect(text([])).toBe('No jobs.')
+  // Registered in one order, finished in another.
+  const finished = [7, 2, 11, 4, 0, 9, 1, 12, 3, 10, 5, 8].map((at) =>
+    facts({ view: { id: `end-${at}` }, endedAt: at }),
+  )
+  const server = facts({ view: { id: 'server', status: 'running', command: 'serve' } })
+  // Its processes may still run although the job has an exit code; it needs another job_kill.
+  const unclean = facts({ view: { id: 'unclean', status: 'failed', code: 1 }, alive: true, endedAt: 0 })
+  expect(text([server, ...finished, unclean])).toBe(
+    [
+      'server running 4m20s serve',
+      'unclean failed exit=1 make test',
+      'end-8 completed exit=0 make test',
+      'end-9 completed exit=0 make test',
+      'end-10 completed exit=0 make test',
+      'end-11 completed exit=0 make test',
+      'end-12 completed exit=0 make test',
+      '7 other finished jobs not listed; job_output still reads them by id.',
+    ].join('\n'),
+  )
+})
+
+it('lists background jobs and only counts the foreground commands whose results were returned', async () => {
+  // Every reading of the clock is later than the one before, so jobs end in a known order.
+  let clock = listNow
+  const now = vi.spyOn(Date, 'now').mockImplementation(() => clock++)
+  const jobs = new ShellJobs(),
+    tool = fakeToolContext({ cwd: listCwd, sessionKey: 'listing' })
+  const opened = fakeProcesses(tool)
+  const [list, output, kill] = createJobTools(jobs)
+  const call = (toolUseId: string) => ({ ...tool, session: { ...tool.session, toolUseId } })
+  const foreground = async (command: string) => {
+    const before = opened.length
+    const result = runShellJob(jobs, { command, persistent: false }, call(command))
+    await vi.waitFor(() => expect(opened).toHaveLength(before + 1))
+    await opened.at(-1)!.end(0)
+    await result
+  }
+  const listed = async () => ((await list!.execute({}, tool)).content[0] as { text: string }).text
+  try {
+    expect(await listed()).toBe('No jobs.')
+    await foreground('ls 1')
+    expect(await listed()).toBe('1 other finished job not listed; job_output still reads it by id.')
+    const expanded = await list!.execute({ includeHistory: true }, tool)
+    expect((expanded.content[0] as { text: string }).text).toContain('completed exit=0 ls 1')
+    expect(await listed()).toBe('1 other finished job not listed; job_output still reads it by id.')
+    const build = await jobs.start('make build', tool.cwd, call('build'))
+    const tests = await jobs.start('make check', tool.cwd, call('tests'))
+    const server = await jobs.start('serve', tool.cwd, call('server'))
+    await opened[2]!.end(1)
+    await opened[1]!.end(0)
+    // Reading a finished job or stopping one does not make it a foreground command.
+    await output!.execute({ jobId: tests.id }, tool)
+    await kill!.execute({ jobId: server.id }, tool)
+    for (const n of [2, 3, 4, 5]) await foreground(`ls ${n}`)
+    const timedOut = await runShellJob(
+      jobs,
+      { command: 'sleep 9', persistent: false, timeoutMs: 1 },
+      call('timeout'),
+    )
+    expect(timedOut.details).toMatchObject({ code: 'SHELL_TIMEOUT' })
+    const background = [
+      `${tests.id} failed exit=1 make check`,
+      `${build.id} completed exit=0 make build`,
+      `${server.id} killed serve`,
+    ]
+    const counted = '6 other finished jobs not listed; job_output still reads them by id.'
+    expect(await listed()).toBe([...background, counted].join('\n'))
+    // A command moved to the background at its timeout is a background job, running or finished.
+    const moved = await runShellJob(
+      jobs,
+      { command: 'make slow', persistent: false, timeoutMs: 1, timeoutToBackground: true },
+      call('moved'),
+    )
+    const movedId = (moved.details as { jobId: string }).jobId
+    expect((await listed()).split('\n')[0]).toMatch(new RegExp(`^${movedId} running 0m\\d\\ds make slow$`))
+    await opened.at(-1)!.end(0)
+    expect(await listed()).toBe([...background, `${movedId} completed exit=0 make slow`, counted].join('\n'))
+    Object.assign(tool.tools, { availability: () => ({ status: 'unavailable' }) })
+    expect((await listed()).split('\n').at(-1)).toBe('6 other finished jobs not listed.')
+  } finally {
+    now.mockRestore()
+    await jobs.dispose()
+  }
+})
+
+it('keeps every job and field in the structured list', async () => {
+  const jobs = new ShellJobs(),
+    tool = fakeToolContext({ cwd: listCwd, sessionKey: 'structured' })
+  const opened = fakeProcesses(tool)
+  const call = (toolUseId: string) => ({ ...tool, session: { ...tool.session, toolUseId } })
+  const receipt = (job: ShellJobView, over: object) => ({
+    jobId: job.id,
+    pid: null,
+    status: 'completed',
+    terminalStatus: 'completed',
+    workerAlive: false,
+    exitCode: 0,
+    signal: null,
+    progressSamples: [],
+    ...over,
+  })
+  try {
+    const started: ShellJobView[] = []
+    for (let n = 0; n < 9; n++) started.push(await jobs.start(`make ${n}`, tool.cwd, call(`${n}`)))
+    for (let n = 0; n < 7; n++) await opened[n]!.end(n === 3 ? 2 : 0)
+    await jobs.kill(tool, started[7]!.id)
+    const [list] = createJobTools(jobs)
+    const brief = await list!.execute({}, tool)
+    const expanded = await list!.execute({ includeHistory: true }, tool)
+    const first = started[0]!.id
+    expect((brief.content[0] as { text: string }).text).not.toContain(first)
+    expect((expanded.content[0] as { text: string }).text).toContain(first)
+    expect((expanded.content[0] as { text: string }).text.split('\n')).toHaveLength(started.length)
+    expect(expanded.structured).toEqual(brief.structured)
+    expect(brief.structured).toEqual({
+      jobs: started.map((job, n) =>
+        receipt(
+          job,
+          n === 3
+            ? { status: 'failed', terminalStatus: 'failed', exitCode: 2 }
+            : n === 7
+              ? { status: 'killed', terminalStatus: 'killed', exitCode: null }
+              : n === 8
+                ? { status: 'running', terminalStatus: null, workerAlive: true, exitCode: null }
+                : {},
+        ),
+      ),
+    })
   } finally {
     await jobs.dispose()
   }
@@ -644,13 +992,13 @@ it('lists the jobs an unattended turn leaves running before it ends, once', asyn
     expect(listed).toMatchObject({ action: 'continue' })
     const note = (listed as { note: string }).note
     expect(note).toContain(`${server.id} (python3 -m http.server 8080)`)
-    expect(note).toContain('job_kill')
-    expect(note).toContain('leave running')
+    // These processes have no way to be let go of, so the job ends with the session.
+    expect(note).toContain('will be stopped when this session closes')
     expect(await hooks.turn_stopping(stopping, at(true))).toEqual({ action: 'stop' })
     // A job that already ended is not listed.
     Object.assign(tool.session, { toolUseId: 'second' })
     const done = await jobs.start('true', tool.cwd, tool)
-    await jobs.kill(tool, done.id)
+    await createJobTools(jobs)[2]!.execute({ jobId: done.id }, tool)
     expect(await hooks.turn_stopping(stopping, at(true))).toEqual({ action: 'stop' })
   } finally {
     await jobs.dispose()
@@ -722,6 +1070,104 @@ it('announces each ended job once, and never one whose end a tool result already
   }
 })
 
+// A job that ended while the model wrote its last message had no next request to be announced in, so
+// an unattended run answered without its result.
+it('tells an unattended turn about to end which jobs ended since its last request, each once', async () => {
+  const jobs = new ShellJobs(),
+    tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey: 'ended' })
+  const opened = fakeProcesses(tool)
+  const call = (toolUseId: string) => ({ ...tool, session: { ...tool.session, toolUseId } })
+  const hooks = jobHooks(jobs)
+  const at = (unattended: boolean) =>
+    ({
+      session: tool.session,
+      signal: tool.signal,
+      ...(unattended ? { unattended } : {}),
+    }) as unknown as HookContext
+  const stop = (unattended = true) =>
+    hooks.turn_stopping({ turn: 1, step: 4, proposedReason: 'completed' }, at(unattended))
+  const read = createJobTools(jobs)[1]!
+  try {
+    const started: ShellJobView[] = []
+    for (let n = 0; n < 6; n++) started.push(await jobs.start(`make ${n}`, tool.cwd, call(`${n}`)))
+    const ids = started.map((job) => job.id)
+    // The jobs still running are listed first, so that only ended ones are left to report.
+    expect(await stop()).toMatchObject({ action: 'continue' })
+    expect(await stop()).toEqual({ action: 'stop' })
+    await opened[0]!.end(1)
+    expect(await stop()).toEqual({
+      action: 'continue',
+      note: `Before you finish: this background job has ended since your last request: ${ids[0]}: failed (exit 1). Read its output with job_output if your answer depends on it.`,
+    })
+    expect(await stop()).toEqual({ action: 'stop' })
+    // Nor does the next request repeat it.
+    expect(await hooks.context({} as never, at(true))).toEqual({ refreshOnRequest: true })
+    await opened[1]!.end(0)
+    await opened[2]!.end(2)
+    expect(await stop()).toEqual({
+      action: 'continue',
+      note: `Before you finish: these background jobs have ended since your last request: ${ids[1]}: completed (exit 0), ${ids[2]}: failed (exit 2). Read their output with job_output if your answer depends on it.`,
+    })
+    // Announced with a request, or read by the model: it knows.
+    await opened[3]!.end(0)
+    expect(JSON.stringify(await hooks.context({} as never, at(true)))).toContain(ids[3])
+    await opened[4]!.end(0)
+    await read.execute({ jobId: ids[4]! }, tool)
+    expect(await stop()).toEqual({ action: 'stop' })
+    // An attended turn ends as before, and the next request still announces the job.
+    await opened[5]!.end(0)
+    expect(await stop(false)).toEqual({ action: 'stop' })
+    expect(JSON.stringify(await hooks.context({} as never, at(false)))).toContain(ids[5])
+  } finally {
+    await jobs.dispose()
+  }
+})
+
+it('leaves a terminal the user opened to the next request when an unattended turn ends', async () => {
+  const jobs = new ShellJobs(),
+    tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey: 'human' })
+  const opened = fakeProcesses(tool)
+  const hooks = jobHooks(jobs)
+  const at = { session: tool.session, signal: tool.signal, unattended: true } as unknown as HookContext
+  try {
+    const terminal = await jobs.openTerminal(tool, 'bash', tool.cwd, undefined, true, 'human')
+    await opened[0]!.end(0)
+    expect(await hooks.turn_stopping({ turn: 1, step: 1, proposedReason: 'completed' }, at)).toEqual({
+      action: 'stop',
+    })
+    expect(jobs.announceCompletions(tool).map((job) => job.id)).toEqual([terminal.id])
+  } finally {
+    await jobs.dispose()
+  }
+})
+
+it.each([
+  ['offered', true],
+  ['discoverable', false],
+  [undefined, true],
+] as const)('names job_output for an ended job when the session has it as %s: %s', async (status, named) => {
+  const jobs = new ShellJobs(),
+    tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey: 'offers' })
+  const opened = fakeProcesses(tool)
+  if (status) Object.assign(tool.tools, { availability: () => ({ status }) })
+  const at = { session: tool.session, signal: tool.signal, unattended: true } as unknown as HookContext
+  try {
+    const { details } = await runShellJob(
+      jobs,
+      { command: 'make', background: true, persistent: false },
+      tool,
+    )
+    await opened[0]!.end(0)
+    const stopped = await jobHooks(jobs).turn_stopping({ turn: 1, step: 1, proposedReason: 'completed' }, at)
+    expect(stopped).toEqual({
+      action: 'continue',
+      note: `Before you finish: this background job has ended since your last request: ${(details as { jobId: string }).jobId}: completed (exit 0).${named ? ' Read its output with job_output if your answer depends on it.' : ''}`,
+    })
+  } finally {
+    await jobs.dispose()
+  }
+})
+
 it('job tools load eagerly while pty tools stay auto-deferred', () => {
   const jobs = new ShellJobs()
   expect(createJobTools(jobs).map((t) => [t.name, t.meta.deferLoading])).toEqual([
@@ -774,6 +1220,12 @@ it('preserves child status semantics in syncChildren without per-child collect f
       childStatus: 'interrupted',
     })
     expect(byId.get('child:c-idle')).toMatchObject({ status: 'completed', code: 0, childStatus: 'idle' })
+    const inUse = () =>
+      jobs
+        .listFacts(tool)
+        .filter((job) => job.alive)
+        .map((job) => job.view.id)
+    expect(inUse()).toEqual(['child:c-wait', 'child:c-pause', 'child:c-disc', 'child:c-stop', 'child:c-idle'])
     // Selecting a single child reads only that child's text on demand.
     await jobs.syncChildren({ session: tool.session, cwd: tool.cwd, subagent }, undefined, 'child:c-wait')
     expect(collect).toHaveBeenCalledTimes(1)
@@ -790,6 +1242,7 @@ it('preserves child status semantics in syncChildren without per-child collect f
       code: -1,
       childStatus: 'cancelled',
     })
+    expect(inUse()).toEqual([])
     expect(jobs.completions(tool)).toEqual(
       expect.arrayContaining([
         expect.objectContaining({

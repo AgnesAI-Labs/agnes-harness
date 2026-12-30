@@ -40,11 +40,12 @@ describe('production request-media composition', () => {
     const worker = createToolMediaRuntime(config, reader, 'worker')
     expect(local.mediaLimits).toEqual(worker.mediaLimits)
     expect(worker.mediaLimits).toMatchObject({
-      maxSelectedImages: 4,
+      maxSelectedImages: 8,
       maxDimensionPerImage: 1456,
       maxManifestEntries: 100,
       maxSelectedBytes: 16 * 1024 ** 2,
     })
+    expect(worker.toolImages?.nonRead).toEqual({ maxImages: 4, maxPixels: 4 * 1456 ** 2 })
     expect(worker.surfaceLimits.maxCandidateBytes).toBe(40 * 1024 ** 2)
     expect(worker.toolImages?.capture.maxImagesPerModelRequest).toBe(3)
     capture.maxImageDimension = 0
@@ -347,6 +348,7 @@ describe('tool image history through Core and the production image counter', () 
       restart = false,
       inspections = 8,
       maxRequestBytes,
+      others,
     }: {
       tool?: string
       highResolution?: boolean
@@ -361,6 +363,7 @@ describe('tool image history through Core and the production image counter', () 
       restart?: boolean | 'legacy'
       inspections?: number
       maxRequestBytes?: number
+      others?: { maxImages: number; maxPixels: number }
     } = {},
   ) {
     const provider = fakeProvider(
@@ -421,7 +424,15 @@ describe('tool image history through Core and the production image counter', () 
       imageInputTokenFallback: counter,
       requestMedia: {
         ...media,
-        ...(media.toolImages ? { toolImages: { ...media.toolImages, maxInspections: inspections } } : {}),
+        ...(media.toolImages
+          ? {
+              toolImages: {
+                ...media.toolImages,
+                maxInspections: inspections,
+                ...(others ? { nonRead: others } : {}),
+              },
+            }
+          : {}),
         mediaLimits: {
           ...media.mediaLimits,
           ...(pixels ? { maxSelectedPixels: pixels } : {}),
@@ -500,8 +511,15 @@ describe('tool image history through Core and the production image counter', () 
         ),
       )
       const headers = await log.scan({ type: 'request/header', limit: 4 })
-      const toolResult = provider.requests[0]?.messages.find((m) => m.role === 'tool_result')
-      return { widths, toolResult, input: counter.mock.calls[0]?.[0], headers: headers.map((h) => h.data) }
+      const receipts = provider.requests[0]?.messages.filter((m) => m.role === 'tool_result')
+      const toolResult = receipts?.[0]
+      return {
+        widths,
+        receipts,
+        toolResult,
+        input: counter.mock.calls[0]?.[0],
+        headers: headers.map((h) => h.data),
+      }
     } finally {
       await log.close()
     }
@@ -520,6 +538,61 @@ describe('tool image history through Core and the production image counter', () 
     expect((await run([[image, image], [image, image], [inline(big)]])).widths).toEqual([16, 16, 16, 32])
     expect((await run([[image], [ref(big)]], { screenshots: 1 })).widths).toEqual([32])
     expect((await run([[link], [inline(big)]], { screenshots: 1, edge: 16 })).widths).toEqual([16])
+  })
+  it('sends up to eight files read in one step and says which ones it left out', async () => {
+    const read = { tool: 'read' }
+    const rows = (n: number) => Array.from({ length: n }, () => [link])
+    expect((await run(rows(4), read)).widths).toHaveLength(4)
+    expect((await run(rows(8), read)).widths).toHaveLength(8)
+    const nine = await run(rows(9), read)
+    expect(nine.widths).toHaveLength(8)
+    expect(JSON.stringify(nine.toolResult)).toContain('[image omitted: 1; read it again')
+    // One result with several images names the missing ones by position.
+    const pair = await run([[link, ref(big)]], { ...read, cap: 1 })
+    expect(pair.widths).toEqual([16])
+    expect(JSON.stringify(pair.toolResult)).toContain('[image omitted: 2; read it again')
+    // A retry, also after a restart, repeats the same pixels and the same notes.
+    await run(rows(9), { ...read, retry: 4 })
+    await run(rows(9), { ...read, retry: 4, restart: true })
+  })
+  it('marks every image of the step that a request byte limit keeps out, also on a retry', async () => {
+    const rows = Array.from({ length: 4 }, () => [link])
+    const styles = new Set<string>()
+    const sizes = new Set<number>()
+    for (let maxRequestBytes = 4000; maxRequestBytes <= 6400; maxRequestBytes += 20) {
+      let result: Awaited<ReturnType<typeof run>>
+      try {
+        result = await run(rows, { tool: 'read', maxRequestBytes, retry: 4 })
+      } catch (error) {
+        // Too small even for the text. Once one size works, every larger one must.
+        if (sizes.size) throw error
+        continue
+      }
+      const receipts = JSON.stringify(result.receipts)
+      const sentences = receipts.split('[image omitted: 1').length - 1
+      const labels = receipts.split('[no image artifact://').length - 1
+      expect((result.widths?.length ?? 0) + sentences + labels, String(maxRequestBytes)).toBe(4)
+      if (sentences) styles.add('sentence')
+      if (labels) styles.add('label')
+      // Every sentence uses up room, so some sizes have a place for one but not for all.
+      if (sentences && labels) styles.add('both')
+      sizes.add(result.widths?.length ?? 0)
+    }
+    expect([...styles].sort()).toEqual(['both', 'label', 'sentence'])
+    expect([...sizes].sort()).toEqual([0, 1, 2, 3, 4])
+  })
+  it('keeps the budget and window of other tools beside files read together', async () => {
+    const pages = [link, ref(big), image, inline(big), image, inline(big)]
+    expect((await run([pages], { tool: 'document_read' })).widths).toHaveLength(4)
+    // Room for one large and one small picture; files read together have their own allowance.
+    const others = { maxImages: 4, maxPixels: 16 ** 2 + 32 ** 2 }
+    expect((await run([pages], { tool: 'document_read', others })).widths).toEqual([16, 32])
+    expect(
+      (await run([[link], [link], [link], [link], [link]], { tool: 'read', others })).widths,
+    ).toHaveLength(5)
+    const shots = await run([[link], [link], [link], [link]])
+    expect(shots.widths).toHaveLength(3)
+    expect(JSON.stringify(shots)).not.toContain('image omitted')
   })
   it('keeps the standard inline limit when only trusted artifacts may use high resolution', async () => {
     const wide =

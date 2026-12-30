@@ -12,10 +12,19 @@ export const HOST_LIFETIME_FLAGS = {
 
 /** Flag combinations that make no sense, refused by name before anything starts. */
 export function refuseFlagConflicts(p: ParsedArgs): void {
-  if (p.keepBackgroundJobs && (!p.print || p.standalone || p.ephemeral || p.command))
+  if (p.keepBackgroundJobs && (!p.print || p.ephemeral || p.command))
     throw new UsageError(
-      '--keep-background-jobs requires a daemon-backed print session (-p or --mode text/json/stream-json)',
+      '--keep-background-jobs requires a print session (-p or --mode text/json/stream-json) on the daemon or with --standalone, not --ephemeral',
     )
+  // It drops a question to a person, so the caller has to name the unattended, private run it is for.
+  if (p.allowBulkDelete && !(p.print && p.standalone && p.permission === 'full-access' && !p.command))
+    throw new UsageError(
+      '--allow-bulk-delete requires -p with --standalone and --permission full-access: it lets bulk deletions run with nobody to approve them',
+    )
+  if (p.promptFile !== undefined && p.prompt !== undefined)
+    throw new UsageError('--prompt and --prompt-file are mutually exclusive')
+  if (p.promptFile !== undefined && p.command && p.command !== 'resume')
+    throw new UsageError('--prompt-file is supported only with -p')
   refuseToolFilterElsewhere(p)
   refusePrivateHostFlags(p)
   refuseAppendSystemPromptMisuse(p)

@@ -8,6 +8,18 @@ English | [简体中文](release.zh-CN.md)
 
 Release from an explicit source revision and a reviewed distribution tree. Public source, npm packages, and prebuilt installers have separate acceptance requirements.
 
+## Release freeze and QA workflow
+
+Every release goes through a dedicated freeze branch before promotion to `main`. Keeping `develop` open avoids blocking work for the next release while QA tests the candidate build.
+
+1. **Freeze on a version branch.** On freeze day (for example, Wednesday for a Thursday release), cut `release/v<X.Y.Z>` from a green `develop` commit. Open a preparation PR into `release/v<X.Y.Z>` to update `PUBLIC_PACKAGE_VERSION` in [release-version.mjs](../../packages/cli/tools/release-version.mjs) and bilingual entries in [release-notes.json](../../packages/desktop/release-notes.json).
+2. **Build QA candidates and run full checks.** On `release/v<X.Y.Z>`, run [Release Desktop](../../.github/workflows/release-desktop.yml) with `mode: qa` to publish signed installers and manifests to the private QA repository prerelease `qa-v<X.Y.Z>-<short_sha>` (without uploading public Actions artifacts or modifying public GitHub Releases). In parallel, run [ci](../../.github/workflows/ci.yml) with `browsers: true` for full Web E2E coverage.
+3. **Fix release bugs on the freeze branch.** Do not merge new features into `release/v<X.Y.Z>`. Submit bugfix PRs directly to `release/v<X.Y.Z>`, wait for CI to pass, and re-run `Release Desktop` (`mode: qa`) when QA needs a fresh regression build.
+4. **Promote to `main` after QA sign-off.** Once QA signs off, open a PR from `release/v<X.Y.Z>` to `main` linking the QA sign-off and CI results, and merge it with **Squash and merge** so `main` keeps one release commit per version. After `ci` passes on `main`, push tag `desktop-v<X.Y.Z>` to build the Draft Release and publish it after final smoke verification.
+5. **Back-merge and align `develop`.** Immediately after promoting to `main`, merge `release/v<X.Y.Z>` back into `develop` so every QA bugfix and version update lands in `develop`. Then create a `chore: sync develop with main (#<PR>)` merge commit so `develop` shares a common ancestor with the squash commit on `main`, and delete the published `release/v<X.Y.Z>` branch.
+
+Protect `refs/heads/release/*` with a GitHub Ruleset requiring pull requests, reviewer approval, and no force-pushes so release-branch fixes always pass CI and review.
+
 <a id="源码版本"></a>
 
 ## Source revision

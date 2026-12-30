@@ -4,6 +4,9 @@ name: claw
 extends: standard
 # No cli and no acp: both of those surfaces are somebody sitting in front of the run.
 surfaces: [daemon, sdk]
+# Its own list: standard's delivery check is not part of this recipe, nor its rule on related changes.
+model: { prompt_sections: [persona, environment, tools-available, coding-doctrine] }
+tools: { logical_changes: false }
 # `park` mints a ticket and ends the turn. It is the whole point of this recipe: with nobody
 # connected the alternative verdict is `unavailable`, which the kernel reads as a refusal, and a run
 # that is refused mid-way has done half the work and reported none of it.

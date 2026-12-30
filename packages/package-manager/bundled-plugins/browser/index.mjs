@@ -140,7 +140,11 @@ export const main = {
       try {
         state = (await resource.get()).status()
       } catch {}
-      const text = browserInstructions(state, { unattended: context.unattended === true })
+      const text = browserInstructions(state, {
+        unattended: context.unattended === true,
+        // An older Host cannot tell, and gets the note as before.
+        offered: context.offersTool?.('browser') ?? true,
+      })
       return text ? { additionalContext: text, refreshOnRequest: true } : { refreshOnRequest: true }
     })
     ctx.hooks.register('shutdown', async (_input, context) => {

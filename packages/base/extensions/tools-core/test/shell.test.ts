@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
 import { createJobTools, jobHooks } from '../../jobs/src/index.js'
 import { ShellJobs } from '../../jobs/src/registry.js'
-import { OUTPUT_LIMITS } from '../src/guards/output.js'
+import { OUTPUT_LIMITS, parseSpillLocator } from '../src/guards/output.js'
 import { createShellTool, SHELL_SENTINEL } from '../src/tools/shell.js'
 
 // Compatibility foreground executor for hosts without a session job registry.
@@ -93,7 +93,7 @@ describe('shell observation window with a live job registry', () => {
         const id = h.jobs.list(h.ctx)[0]!.id
         expect(result.details).toMatchObject({ jobId: id, status: 'running' })
         h.emit({ stream: 'stdout', text: 'request handled\n' })
-        const output = createJobTools(h.jobs).find((tool) => tool.name === 'job_output')!
+        const [, output] = createJobTools(h.jobs)
         expect(textOf(await output.execute({ jobId: id }, h.ctx))).toContain('request handled')
         const hookCtx: HookContext = { ...h.ctx, replayed: false, unattended: true }
         const hooks = jobHooks(h.jobs)
@@ -136,6 +136,13 @@ describe('shell observation window with a live job registry', () => {
       const [receipt, timing] = status!.split('\n')
       expect(JSON.parse(receipt!)).toMatchObject({ jobId: id, workerAlive: true, terminalStatus: null })
       expect(timing).toBe('[running for 0m10s; exit pending]')
+      // What a cursor returns starts anywhere in the output, so it is given as it is.
+      h.emit({ stream: 'stdout', text: '\n' + 'compiling source file\n'.repeat(100) })
+      const more = await output.execute(
+        { jobId: id, cursor: (delta.structured as { cursor: string }).cursor },
+        h.ctx,
+      )
+      expect(textOf(more)).toContain('compiling source file\n'.repeat(100))
       expect(
         (
           await output.execute(
@@ -162,12 +169,144 @@ describe('shell observation window with a live job registry', () => {
       await h.jobs.dispose()
     }
   })
+
+  describe('with collapsing on', () => {
+    const numbers = JSON.stringify(
+      Array.from({ length: 128 }, (_, i) => i * 7),
+      null,
+      2,
+    )
+    const log = Array.from({ length: 1000 }, (_, i) => `building module ${i + 1}\n`).join('')
+    type Setup = ReturnType<typeof setup>
+    /** Start a one-shot command, let it print, and return its pending result. */
+    const print = async (h: Setup, stdout: string, args: Record<string, unknown> = {}) => {
+      const pending = h.tool.execute({ command: 'report', persistent: false, ...args }, h.ctx)
+      await vi.advanceTimersByTimeAsync(0)
+      h.emit({ stream: 'stdout', text: stdout })
+      return pending
+    }
+    const foreground = async (h: Setup, stdout: string, code = 0) => {
+      const pending = print(h, stdout)
+      await vi.advanceTimersByTimeAsync(0)
+      h.finish({ code })
+      await vi.advanceTimersByTimeAsync(0)
+      return pending
+    }
+    const moved = async (h: Setup, stdout: string) => {
+      const pending = print(h, stdout, { timeoutMs: 1000, timeoutToBackground: true })
+      await vi.advanceTimersByTimeAsync(1000)
+      return pending
+    }
+    const jobOutput = async (h: Setup, stdout: string) => {
+      const { jobId } = (await moved(h, stdout)).details as { jobId: string }
+      const [, output] = createJobTools(h.jobs)
+      return output.execute({ jobId }, h.ctx)
+    }
+    const withoutJobs = (h: Setup, stdout: string, timedOut: boolean) => {
+      h.ctx.exec = async () => ({ code: timedOut ? -1 : 1, stdout, stderr: '', truncated: false, timedOut })
+      return shellTool.execute({ command: 'report' }, h.ctx)
+    }
+    const paths: [string, (h: Setup, stdout: string) => ReturnType<typeof shellTool.execute>][] = [
+      ['a foreground command', foreground],
+      ['a failed foreground command', (h, stdout) => foreground(h, stdout, 3)],
+      [
+        'a foreground command stopped at its timeout',
+        async (h, stdout) => {
+          const pending = print(h, stdout, { timeoutMs: 1000 })
+          await vi.advanceTimersByTimeAsync(1000)
+          return pending
+        },
+      ],
+      ['a command moved to the background', moved],
+      ['job_output', jobOutput],
+      ['a command on a host without session jobs', (h, stdout) => withoutJobs(h, stdout, false)],
+      ['a command stopped on a host without session jobs', (h, stdout) => withoutJobs(h, stdout, true)],
+    ]
+
+    // The receipt around the output makes the whole text invalid JSON, so the raw output decides.
+    it.each(paths)('keeps a JSON result of %s whole, and still collapses its log', async (_name, run) => {
+      const results = []
+      const records = Array.from({ length: 128 }, (_, id) => JSON.stringify({ id, value: id * 2 })).join('\n')
+      for (const stdout of [`${numbers}\n`, `${log}error: missing invoice_id\n`, `${records}\n`]) {
+        const h = setup()
+        h.ctx.collapseRepeatedOutput = true
+        try {
+          results.push(textOf(await run(h, stdout)))
+        } finally {
+          await h.jobs.dispose()
+          vi.useRealTimers()
+        }
+      }
+      const [json, collapsed, jsonLines] = results
+      expect(jsonLines).toContain(records)
+      expect(json).toContain(numbers)
+      expect(json).not.toContain('repeated')
+      expect(collapsed).toContain('building module 1\n… repeated ')
+      expect(collapsed).toContain('error: missing invoice_id')
+      expect(collapsed!.length).toBeLessThan(log.length / 4)
+    })
+
+    it.each(paths)(
+      'leaves %s whole when the typed result guard cannot offer the original',
+      async (_name, run) => {
+        const h = setup()
+        h.ctx.collapseRepeatedOutput = true
+        // The typed result pipeline receives the rendered blocks, with no artifact locator for the original.
+        Object.assign(h.ctx, {
+          [Symbol.for('agnes.context.resultGuard.v1')]: async (content: unknown) => ({ content, cut: false }),
+        })
+        try {
+          const lines = log.slice(0, log.lastIndexOf('\n', 3000) + 1)
+          expect(textOf(await run(h, lines))).toContain(lines.trimEnd())
+        } finally {
+          await h.jobs.dispose()
+        }
+      },
+    )
+
+    // The capture dropped its middle, so no stored copy could give the lines back.
+    it('gives output cut by the capture limit as its ordinary head and tail', async () => {
+      const h = setup()
+      h.ctx.collapseRepeatedOutput = true
+      try {
+        const text = textOf(await foreground(h, 'compiling source file\n'.repeat(160_000)))
+        expect(text).toMatch(/^compiling source file\ncompiling source file\n/)
+        expect(text).toContain('[truncated: ')
+        expect(text).not.toContain('repeated')
+      } finally {
+        await h.jobs.dispose()
+      }
+    })
+
+    it('stores the original of a log that ends in JSON, and names it', async () => {
+      const results = []
+      for (const collapse of [false, true]) {
+        const h = setup()
+        h.ctx.collapseRepeatedOutput = collapse
+        try {
+          const result = await foreground(h, `${log.slice(0, 2000)}\n${numbers}\n`)
+          results.push({ result, ctx: h.ctx })
+        } finally {
+          await h.jobs.dispose()
+          vi.useRealTimers()
+        }
+      }
+      const [plain, collapsed] = results
+      const text = textOf(collapsed!.result)
+      expect(text).toContain('… repeated ')
+      const locator = /repeated output collapsed; full output stored at (artifact:\/\/\S+)\./.exec(text)?.[1]
+      const stored = await collapsed!.ctx.artifacts.get(parseSpillLocator(locator!)!)
+      expect(new TextDecoder().decode(stored)).toBe(textOf(plain!.result))
+      expect(textOf(plain!.result)).toContain(numbers)
+    })
+  })
+
   // build-ocaml: the model asked job_output to wait 120 s, was refused at 60 s, and polled the same
   // build eight times. One wait now covers five minutes and still ends when the job does.
   it('lets job_output wait up to five minutes, returning as soon as the job ends', async () => {
     const h = setup()
     try {
-      const output = createJobTools(h.jobs).find((tool) => tool.name === 'job_output')!
+      const [, output] = createJobTools(h.jobs)
       expect(Value.Check(output.parameters, { jobId: 'j', waitMs: 300_000 })).toBe(true)
       expect(Value.Check(output.parameters, { jobId: 'j', waitMs: 300_001 })).toBe(false)
       expect(output.description).toContain('waits up to 5 minutes')
@@ -307,6 +446,10 @@ describe('shell', () => {
     expect(JSON.stringify(result)).not.toContain('/private/secret-root')
     expect(JSON.stringify(result)).not.toContain('sk-private')
     expect(ctx.calls.exec).toEqual([])
+    Object.assign(ctx.tools, { availability: () => ({ status: 'unavailable' }) })
+    const restricted = await createShellTool(jobs).execute({ command: 'echo ready' }, ctx)
+    expect(restricted.details).toMatchObject({ code })
+    expect(textOf(restricted)).not.toMatch(/job_(?:list|kill|output)|\bls\b/)
   })
 
   it('says a started job ran when its result cannot be read, instead of that it could not start', async () => {
@@ -319,6 +462,11 @@ describe('shell', () => {
     expect(result.details).toMatchObject({ code: 'SHELL_JOB_UNREAD' })
     expect(textOf(result)).toContain('command started as job job-7')
     expect(textOf(result)).not.toContain('could not be started')
+    const ctx = fakeToolContext()
+    Object.assign(ctx.tools, { availability: () => ({ status: 'unavailable' }) })
+    const restricted = await createShellTool(jobs).execute({ command: 'echo ready' }, ctx)
+    expect(textOf(restricted)).toContain('command started as job job-7')
+    expect(textOf(restricted)).not.toMatch(/job_output|job_list/)
   })
 
   it.each([
@@ -461,6 +609,71 @@ describe('shell', () => {
       type: 'text',
       text: '[stderr]\nboom\nCommand failed; inspect the output and current state, correct the command/arguments, then retry.\n[exit 2]',
     })
+  })
+
+  // grep, rg, diff, cmp, test and [ answer "no" with exit code 1 and report trouble with 2 or more.
+  // Read as a failed command, "no match" sent the model looking for a mistake it had not made.
+  it.each([
+    ['grep word file', true],
+    ["grep 'w*' 'file[1]'", true],
+    ['grep word *', false],
+    ['grep word ~/file', false],
+    ['rg word src/?.ts', false],
+    ['cmp file[12] other', false],
+    ["grep -rnE 'foo(bar|baz)$' src", true],
+    ['rg -n "two words" .', true],
+    ['  diff a b  ', true],
+    ['cmp a b', true],
+    ['test -s out.txt', true],
+    ['[ -e f ]', true],
+    // Anything else can end with 1 for another reason, so it stays a failure.
+    ['make', false],
+    ['grep word file | sort', false],
+    ['false | grep word', false],
+    ['test -f a && make', false],
+    ['cd src && grep word file', false],
+    ['test -e f || make', false],
+    ['grep word file; false', false],
+    ['grep word file &', false],
+    ['grep word file\nfalse', false],
+    ['grep $(cat words) file', false],
+    ['grep `cat words` file', false],
+    ['grep "$(cat words)" file', false],
+    ['grep $WORD file', false],
+    ['diff <(a) <(b)', false],
+    ['grep word file 2>/dev/null', false],
+    ['grep word < file', false],
+    ['(grep word file)', false],
+    ['! grep word file', false],
+    ['[ -e f', false],
+    ['grep "word file', false],
+    // These keep the command's own errors quiet, so an empty stderr says nothing.
+    ['grep -rs word file', false],
+    ['rg --no-messages word', false],
+    ['cmp -s a b', false],
+    ['greps word file', false],
+    ['grep', false],
+  ])('reads exit code 1 of %j as an answer only where it can be nothing else', async (command, answer) => {
+    const run = async (result: { code: number; stderr?: string; truncated?: boolean }, shell = 'posix') => {
+      const ctx = fakeToolContext({ exec: () => ({ stdout: '', stderr: '', ...result }) })
+      Object.assign(ctx.platform, { shell })
+      return shellTool.execute({ command }, ctx)
+    }
+    const r = await run({ code: 1 })
+    if (answer) expect(r.content[0]).toEqual({ type: 'text', text: '[exit 1]' })
+    else expect(textOf(r)).toMatch(/^Command failed; .*\n\[exit 1\]$/)
+    expect(r.isError).toBe(answer ? undefined : true)
+    expect(r.exitCode).toBe(1)
+    expect((r.details as { code?: string }).code).toBe(answer ? undefined : 'SHELL_EXIT')
+    for (const failed of [
+      await run({ code: 2 }),
+      await run({ code: 1, stderr: 'grep: file: Permission denied' }),
+      await run({ code: 1, truncated: true }),
+      await run({ code: 1 }, 'powershell'),
+    ]) {
+      expect(failed.isError).toBe(true)
+      expect(textOf(failed)).toContain('Command failed')
+    }
   })
 
   it('marks a negative exit code as a failure, not a success', async () => {
@@ -939,12 +1152,28 @@ describe('shell near the turn deadline', () => {
     )
     expect(one).toMatch(/; use job_output with jobId job-1$/)
     expect(one).not.toMatch(/job_list|job_kill/)
+    // job_list does not take a job id.
+    const hint = async (offered: string[]) => {
+      offer(offered)
+      const args = { command: 'make', timeoutMs: 600_000, timeoutToBackground: true }
+      return /the same process continues\); (.*)$/.exec(textOf(await tool.execute(args, ctx)))?.[1]
+    }
+    expect(await hint(['job_output', 'job_list', 'job_kill'])).toBe(
+      'use job_output or job_kill with jobId job-1',
+    )
+    expect(await hint(['job_list', 'job_kill'])).toBe('use job_kill with jobId job-1')
+    expect(await hint(['job_list'])).toBe('use job_list to check on it')
     offer(['tool_describe'])
     const none = textOf(
       await tool.execute({ command: 'make', timeoutMs: 600_000, timeoutToBackground: true }, ctx),
     )
     expect(none).toMatch(/; to check on it, load job_output with tool_describe$/)
     expect(none).not.toMatch(/job_list|job_kill/)
+    Object.assign(ctx.tools, {
+      availability: (name: string) => ({ status: name === 'tool_describe' ? 'offered' : 'unavailable' }),
+    })
+    const unavailable = await tool.execute({ command: 'make', background: true }, ctx)
+    expect(textOf(unavailable)).not.toMatch(/job_output|tool_describe/)
   })
 
   it('kills a session job at the cap when it may not continue in the background', async () => {
@@ -978,10 +1207,10 @@ describe('shell near the turn deadline', () => {
     const { tool, jobs, view, waits } = jobsFor('running')
     vi.spyOn(jobs, 'syncChildren').mockResolvedValue(undefined as never)
     vi.spyOn(jobs, 'output').mockReturnValue({ ...view, startedAt: NOW, cursor: 'c', gap: false } as never)
-    const output = createJobTools(jobs).find((t) => t.name === 'job_output')
+    const [, output] = createJobTools(jobs)
     const near = { timeLimitMs: 600_000, deadlineAt: NOW + 40_000 }
-    await output?.execute({ jobId: 'job-1', waitMs: 60_000 }, fakeToolContext({ turnTimeLimit: near }))
-    await output?.execute({ jobId: 'job-1', waitMs: 60_000 }, fakeToolContext())
+    await output.execute({ jobId: 'job-1', waitMs: 60_000 }, fakeToolContext({ turnTimeLimit: near }))
+    await output.execute({ jobId: 'job-1', waitMs: 60_000 }, fakeToolContext())
     // Half of 40 s left less the 30 s margin; without a time limit the asked wait stands.
     expect(waits).toEqual([5_000, 60_000])
     // 6 minutes of a 30-minute turn left (margin 90 s): a shell wait and a job_output wait both end at 135 s.
@@ -990,7 +1219,7 @@ describe('shell near the turn deadline', () => {
       turnTimeLimit: { timeLimitMs: 1_800_000, deadlineAt: NOW + 360_000 },
     })
     await tool.execute({ command: 'make world', timeoutMs: 600_000, timeoutToBackground: true }, later)
-    await output?.execute({ jobId: 'job-1', waitMs: 300_000 }, later)
+    await output.execute({ jobId: 'job-1', waitMs: 300_000 }, later)
     expect(waits).toEqual([5_000, 60_000, 135_000, 135_000])
   })
 })

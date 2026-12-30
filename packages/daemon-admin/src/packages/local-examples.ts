@@ -41,7 +41,10 @@ async function helperEntry(
 }
 
 /** Keep the existing discovery hook; curated choices also work outside the development repository. */
-export async function discoverLocalExamples(workspace: string): Promise<LocalExamplesCatalog> {
+export async function discoverLocalExamples(
+  workspace: string,
+  includeWorkspaceExamples = true,
+): Promise<LocalExamplesCatalog> {
   const sources = [
     staticCatalogSource('builtin-plugins', async () => ({
       issuedAt: new Date().toISOString(),
@@ -56,7 +59,7 @@ export async function discoverLocalExamples(workspace: string): Promise<LocalExa
       entries: await bundledExamplesEntries(signal),
     })),
   ]
-  if (existsSync(join(workspace, 'examples', 'packages'))) {
+  if (includeWorkspaceExamples && existsSync(join(workspace, 'examples', 'packages'))) {
     sources.push(
       staticCatalogSource('local-examples', async (signal) => {
         const examples = await createLocalExamplesCatalog({ workspace, signal })

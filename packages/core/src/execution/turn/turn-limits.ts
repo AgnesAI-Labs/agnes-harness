@@ -1,8 +1,11 @@
 import type { PromptSection } from '../../request/contribute.js'
+import { REQUEST_NOTE_CLOSE, TURN_TIME_NOTE_PREFIX } from '../../request/derive.js'
+import { CLEARED } from '../../request/live-context.js'
 import { withNoteLanguage } from '../../request/note-language.js'
 import type { SessionImpl, TurnMemory } from '../../step/session.js'
 import { turnMaxSteps } from '../../step/step-cap.js'
 import { type TurnTimeLimit, turnTimeLimit } from '../../step/time-limit.js'
+import { resultOnly } from '../../step/turn-restore.js'
 import { liveTurn } from '../../step/turn-view.js'
 import { admittedStep } from './gate.js'
 
@@ -33,6 +36,13 @@ const ADVICE = [
   'Prioritise the core requirement: if its result is not in place yet, put a working version in place and check it before refining anything. Once it works and its check passes, end the turn: what is left of a limit is not a budget for extra checks or refinements.',
   'Finish the core requirement now and verify it; skip optional extras and further exploration. Once it passes, end the turn.',
   'Wrap up: leave the work in its best checked state and end with a short reply saying what is done, how it was checked and what remains.',
+] as const
+
+/** The same thresholds for a run asked for its result only: a working version early, then checks. */
+const RESULT_ADVICE = [
+  'If the requested result is not in place yet, put a working version in place now and check it before refining anything.',
+  'Finish the requested result now and verify it; stop exploring and skip optional extras.',
+  ADVICE[2],
 ] as const
 
 /**
@@ -131,8 +141,18 @@ function remaining(limits: TurnLimits, kind: Kind, threshold: number): string {
 
 const KIND_NAME: Record<Kind, string> = { time: 'time limit', steps: 'step limit', credits: 'credit limit' }
 
-export function limitNoteText(limits: TurnLimits, notice: LimitNotice, language?: string): string {
+export function limitNoteText(
+  limits: TurnLimits,
+  notice: LimitNotice,
+  language?: string,
+  forResult = false,
+): string {
   const all = describe(limits)
+  if (notice.level === 0 && forResult)
+    return withNoteLanguage(
+      `${TITLE}\nThis turn has limits: ${all}. When one is reached the turn ends, and what is in place by then is the result. Put a working version of the requested result in place early, then use the remaining time to check it against the request. Have the result finished and checked before 80% of a limit is used.`,
+      language,
+    )
   if (notice.level === 0)
     return withNoteLanguage(
       `${TITLE}\nThis turn has limits: ${all}. When one is reached the turn ends, and what is finished and checked by then is the result. Plan the work to fit, and do the core of the request first. Finishing early is expected: once the requested result works and its check passes, end the turn with your reply. A result that has never been run has not passed a check: run it once before ending. What is left of a limit is a ceiling, not a budget for extra confidence checks, broader test sweeps or refinements the request did not ask for.`,
@@ -140,7 +160,7 @@ export function limitNoteText(limits: TurnLimits, notice: LimitNotice, language?
     )
   const threshold = LIMIT_THRESHOLDS[notice.level - 1] as number
   return withNoteLanguage(
-    `${TITLE}\n${Math.round(threshold * 100)}% of this turn's ${KIND_NAME[notice.kind]} is used: ${remaining(limits, notice.kind, threshold)}. ${ADVICE[notice.level - 1]}\nLimits for this turn: ${all}.`,
+    `${TITLE}\n${Math.round(threshold * 100)}% of this turn's ${KIND_NAME[notice.kind]} is used: ${remaining(limits, notice.kind, threshold)}. ${(forResult ? RESULT_ADVICE : ADVICE)[notice.level - 1]}\nLimits for this turn: ${all}.`,
     language,
   )
 }
@@ -164,7 +184,7 @@ export function turnLimitSection(
     order: 114,
     source: 'core',
     text:
-      limitNoteText(limits, notice, language) +
+      limitNoteText(limits, notice, language, resultOnly(s, t)) +
       (limits.steps && limits.steps.max <= 4 && limits.steps.used === limits.steps.max - 1
         ? '\nThis is the last regular step. Finish the requested work and report the result.'
         : ''),
@@ -175,11 +195,10 @@ export function turnLimitSection(
 /** The measured time is stated to the nearest 10 s: precise enough to plan with, and not noisy. */
 const CLOCK_STEP_MS = 10_000
 /**
- * Only emit the request-only `[turn time]` tail note once remaining time enters the wrap-up window
- * (at most 60 s left and at least half of the turn's time limit elapsed, or once the deadline has
- * passed). Earlier in a timed turn, committed `core:turn-limits` threshold notes already state the
- * limit and 50%/75%/90% crossings without appending an ephemeral message that invalidates automatic
- * KV-cache prefix blocks on every step.
+ * Only emit the `[turn time]` note once remaining time enters the wrap-up window (at most 60 s left
+ * and at least half of the turn's time limit elapsed, or once the deadline has passed). Earlier in a
+ * timed turn the `core:turn-limits` threshold notes already state the limit and its 50%, 75% and 90%
+ * crossings, and a figure every 10 s of a long turn would pile up in its history.
  */
 export const TURN_TIME_WARNING_MS = 60_000
 
@@ -192,11 +211,9 @@ export function shouldEmitTurnTime(limit: TurnTimeLimit, now: number): boolean {
  * The turn's measured time for the request being assembled, in a turn with a time limit. The
  * threshold notes above say what remained when a threshold was crossed; once remaining time enters
  * the low-time warning window (`shouldEmitTurnTime`), this text is measured from the clock at each
- * request and sent as a request-only Core note (`[turn time]`): it is never written to the ledger,
- * so a long turn does not pile up one stale figure per request in its history, and no earlier
- * figure stays behind to contradict it. A recovered turn needs nothing rebuilt: the limit comes
- * back from its own ledger row (see `time-limit.ts`) and the next request measures against that
- * deadline again.
+ * request. Each figure replaces the one before it, and says so. A recovered turn needs nothing
+ * rebuilt: the limit comes back from its own ledger row (see `time-limit.ts`) and the next request
+ * measures against that deadline again.
  */
 export function turnTimeText(limit: TurnTimeLimit, now: number, language?: string): string {
   const left = limit.deadlineAt - now
@@ -216,12 +233,20 @@ export function turnTimeText(limit: TurnTimeLimit, now: number, language?: strin
 }
 
 /**
- * The measured time for the request being assembled, or none when the turn has no time limit or
- * still has plenty of time left before the low-time warning window.
+ * The measured time as a Core note, written with the request that sends it: what the model was told
+ * about its time is on the ledger, word for word. A request that would repeat the figure the visible
+ * history already ends with adds none, so the window leaves at most one row for each 10 s. The text
+ * is empty when the turn has no time limit or has not reached the window; a figure an earlier turn
+ * left in history is then marked, once, as no longer applying.
  */
-export function turnTimeNote(s: SessionImpl, t: TurnMemory, language?: string): string | undefined {
+export function turnTimeNote(s: SessionImpl, t: TurnMemory, language?: string) {
   const limit = turnTimeLimit(t)
-  if (!limit) return undefined
   const now = s.d.clock()
-  return shouldEmitTurnTime(limit, now) ? turnTimeText(limit, now, language) : undefined
+  const text = limit && shouldEmitTurnTime(limit, now) ? turnTimeText(limit, now, language) : ''
+  return {
+    prefix: TURN_TIME_NOTE_PREFIX,
+    text: text && `${text}${REQUEST_NOTE_CLOSE}`,
+    cleared: `${CLEARED}${REQUEST_NOTE_CLOSE}`,
+    dedup: { kind: 'latest' as const },
+  }
 }

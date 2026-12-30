@@ -182,6 +182,10 @@ describe('openAdapters', () => {
     for (const m of ['realpath', 'read', 'write', 'stat', 'list', 'mkdir', 'rm'])
       expect(typeof (seams.fs as unknown as Record<string, unknown>)[m], m).toBe('function')
     expect(typeof seams.exec).toBe('function')
+    // Only a deployment that runs commands on another machine says so.
+    expect('remoteExec' in seams).toBe(false)
+    const transport = {} as NonNullable<typeof b.transport>
+    expect(toSeamAdapters({ ...b, transport }, { owner: '@agnes/base' }).remoteExec).toBe(true)
     // The exec runner is policy-bound now: before a policy binds, or without an explicit degraded
     // allow, it refuses. Bind one and open the gate, as the assembly does after the seams fit.
     await expect(seams.exec(['node', '-e', 'process.stdout.write("unsafe")'], { cwd: dir })).rejects.toThrow(

@@ -31,11 +31,11 @@ _agh() {
   esac
   local cmd="\${w[1]}"
   if [[ $n -eq 1 ]]; then
-    if [[ "$cur" == -* ]]; then COMPREPLY=($(compgen -W "--agent --all --append-system-prompt --append-system-prompt-file --archived --at --bundle --candidate-hash --connect --continue --cron --cwd --daily --days --disallowed-tools --ephemeral --every --file --force --format --from --help --html --ignore-rules --json --keep-background-jobs --key --last --limit --loop --max-budget --max-turns --min-count --mode --model --new --new-session --no-alt-screen --out --output-file --output-schema --params --park --payload --permission --preset --print --probe --profile --prompt --raw --repair --resolved --resume --review-hash --safe-mode --save --session --since --standalone --steer --text --timeout --title --tools --turn --tz --unattended --version --weekly --yes" -- "$cur"))
+    if [[ "$cur" == -* ]]; then COMPREPLY=($(compgen -W "--agent --all --allow-bulk-delete --append-system-prompt --append-system-prompt-file --archived --at --bundle --candidate-hash --connect --continue --cron --cwd --daily --days --disallowed-tools --ephemeral --every --file --force --format --from --help --html --ignore-rules --json --keep-background-jobs --key --last --limit --loop --max-budget --max-turns --min-count --mode --model --new --new-session --no-alt-screen --out --output-file --output-schema --params --park --payload --permission --preset --print --probe --profile --prompt --prompt-file --raw --repair --resolved --resume --review-hash --safe-mode --save --session --since --standalone --steer --text --timeout --title --tools --turn --tz --unattended --version --weekly --yes" -- "$cur"))
     else COMPREPLY=($(compgen -W "acp agents api app app-server approvals batch completion config conformance consent credentials daemon dev diagnostics doctor export ext home import install mcp package packages plugin plugins profile queue resources resume run runtime schedules serve sessions settings skills start stats tools triggers web" -- "$cur")); fi
     return
   fi
-  if [[ "$cur" == -* ]]; then COMPREPLY=($(compgen -W "--agent --all --append-system-prompt --append-system-prompt-file --archived --at --bundle --candidate-hash --connect --continue --cron --cwd --daily --days --disallowed-tools --ephemeral --every --file --force --format --from --help --html --ignore-rules --json --keep-background-jobs --key --last --limit --loop --max-budget --max-turns --min-count --mode --model --new --new-session --no-alt-screen --out --output-file --output-schema --params --park --payload --permission --preset --print --probe --profile --prompt --raw --repair --resolved --resume --review-hash --safe-mode --save --session --since --standalone --steer --text --timeout --title --tools --turn --tz --unattended --version --weekly --yes" -- "$cur")); return; fi
+  if [[ "$cur" == -* ]]; then COMPREPLY=($(compgen -W "--agent --all --allow-bulk-delete --append-system-prompt --append-system-prompt-file --archived --at --bundle --candidate-hash --connect --continue --cron --cwd --daily --days --disallowed-tools --ephemeral --every --file --force --format --from --help --html --ignore-rules --json --keep-background-jobs --key --last --limit --loop --max-budget --max-turns --min-count --mode --model --new --new-session --no-alt-screen --out --output-file --output-schema --params --park --payload --permission --preset --print --probe --profile --prompt --prompt-file --raw --repair --resolved --resume --review-hash --safe-mode --save --session --since --standalone --steer --text --timeout --title --tools --turn --tz --unattended --version --weekly --yes" -- "$cur")); return; fi
   if [[ $n -eq 2 ]]; then
     case "$cmd" in
       resume) _agh_sessions "$cur" ;;
@@ -92,6 +92,7 @@ complete -c agh -n '__fish_seen_subcommand_from resume' -a '(agh __complete sess
 complete -c agh -n '__fish_seen_subcommand_from sessions; and __fish_seen_subcommand_from show verify pin unpin archive unarchive rename deliverables undo migrate' -a '(agh __complete sessions (commandline -ct) 2>/dev/null)'
 complete -c agh -l agent -r -F
 complete -c agh -l all
+complete -c agh -l allow-bulk-delete
 complete -c agh -l append-system-prompt -r -F
 complete -c agh -l append-system-prompt-file -r -F
 complete -c agh -l archived
@@ -140,6 +141,7 @@ complete -c agh -l print
 complete -c agh -l probe
 complete -c agh -l profile -r -F
 complete -c agh -l prompt -r -F
+complete -c agh -l prompt-file -r -F
 complete -c agh -l raw
 complete -c agh -l repair
 complete -c agh -l resolved
@@ -185,11 +187,11 @@ _agh() {
     --resume|--session) _agh_sessions "$cur"; return ;;
   esac
   if (( n == 1 )); then
-    if [[ "$cur" == -* ]]; then compadd -- --agent --all --append-system-prompt --append-system-prompt-file --archived --at --bundle --candidate-hash --connect --continue --cron --cwd --daily --days --disallowed-tools --ephemeral --every --file --force --format --from --help --html --ignore-rules --json --keep-background-jobs --key --last --limit --loop --max-budget --max-turns --min-count --mode --model --new --new-session --no-alt-screen --out --output-file --output-schema --params --park --payload --permission --preset --print --probe --profile --prompt --raw --repair --resolved --resume --review-hash --safe-mode --save --session --since --standalone --steer --text --timeout --title --tools --turn --tz --unattended --version --weekly --yes
+    if [[ "$cur" == -* ]]; then compadd -- --agent --all --allow-bulk-delete --append-system-prompt --append-system-prompt-file --archived --at --bundle --candidate-hash --connect --continue --cron --cwd --daily --days --disallowed-tools --ephemeral --every --file --force --format --from --help --html --ignore-rules --json --keep-background-jobs --key --last --limit --loop --max-budget --max-turns --min-count --mode --model --new --new-session --no-alt-screen --out --output-file --output-schema --params --park --payload --permission --preset --print --probe --profile --prompt --prompt-file --raw --repair --resolved --resume --review-hash --safe-mode --save --session --since --standalone --steer --text --timeout --title --tools --turn --tz --unattended --version --weekly --yes
     else compadd -- acp agents api app app-server approvals batch completion config conformance consent credentials daemon dev diagnostics doctor export ext home import install mcp package packages plugin plugins profile queue resources resume run runtime schedules serve sessions settings skills start stats tools triggers web; fi
     return
   fi
-  if [[ "$cur" == -* ]]; then compadd -- --agent --all --append-system-prompt --append-system-prompt-file --archived --at --bundle --candidate-hash --connect --continue --cron --cwd --daily --days --disallowed-tools --ephemeral --every --file --force --format --from --help --html --ignore-rules --json --keep-background-jobs --key --last --limit --loop --max-budget --max-turns --min-count --mode --model --new --new-session --no-alt-screen --out --output-file --output-schema --params --park --payload --permission --preset --print --probe --profile --prompt --raw --repair --resolved --resume --review-hash --safe-mode --save --session --since --standalone --steer --text --timeout --title --tools --turn --tz --unattended --version --weekly --yes; return; fi
+  if [[ "$cur" == -* ]]; then compadd -- --agent --all --allow-bulk-delete --append-system-prompt --append-system-prompt-file --archived --at --bundle --candidate-hash --connect --continue --cron --cwd --daily --days --disallowed-tools --ephemeral --every --file --force --format --from --help --html --ignore-rules --json --keep-background-jobs --key --last --limit --loop --max-budget --max-turns --min-count --mode --model --new --new-session --no-alt-screen --out --output-file --output-schema --params --park --payload --permission --preset --print --probe --profile --prompt --prompt-file --raw --repair --resolved --resume --review-hash --safe-mode --save --session --since --standalone --steer --text --timeout --title --tools --turn --tz --unattended --version --weekly --yes; return; fi
   if (( n == 2 )); then
     case "$cmd" in
       resume) _agh_sessions "$cur" ;;

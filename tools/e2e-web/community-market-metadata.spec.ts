@@ -153,12 +153,31 @@ const test = base.extend<{
             version: cacheVersion,
             fingerprint: `index-v${cacheVersion}|${indexUrl}`,
             snapshot: {
-              state: 'ready',
+              // Model an offline legacy cache in backoff, without contacting the real market.
+              state: cacheVersion === 4 ? 'failed' : 'ready',
               lastSuccessAt: new Date(now - 1000).toISOString(),
               nextAttemptAt: new Date(now + 6 * 60 * 60 * 1000).toISOString(),
-              error: null,
+              error: cacheVersion === 4 ? 'network' : null,
               totalReported: items.length,
-              ...(cacheVersion === 6 ? { featured: [undeclared, missing] } : {}),
+              ...(cacheVersion === 6
+                ? {
+                    featured: [undeclared, missing],
+                    showcases: [
+                      {
+                        id: undeclared,
+                        icon: 'file-text',
+                        zh: ['整理气象站记录', '气象站数据', '日报'],
+                        en: ['Organize station records', 'Station data', 'Daily report'],
+                      },
+                      {
+                        id: observed,
+                        icon: 'globe',
+                        zh: ['对比两次观测', '气温', '温差'],
+                        en: ['Compare two readings', 'Temperatures', 'Difference'],
+                      },
+                    ],
+                  }
+                : {}),
               items,
             },
           }),

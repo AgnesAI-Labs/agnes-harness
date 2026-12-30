@@ -299,7 +299,8 @@ export async function reconcileDeclaredModels(
 /**
  * Probed standard efforts use the standard chat field and native replay of signed reasoning,
  * without changing the system role or adding history placeholders. Without probed efforts,
- * preserve the original defaults, known-model replay rules and explicit user overrides.
+ * preserve the original defaults, known-model replay rules and explicit user overrides, except that
+ * efforts the account declares also turn native replay on.
  */
 function compatibleModelRecord(
   account: Readonly<{ route: string; baseUrl: string }>,
@@ -336,7 +337,9 @@ function compatibleModelRecord(
     contextWindow: model.contextWindow ?? known?.contextWindow ?? CONTEXT_WINDOW,
     maxTokens: model.maxTokens ?? known?.maxTokens ?? MAX_TOKENS,
     toolCallFormats: ['native'],
-    thinkingReplay: thinkingLevelMap ? 'native' : (known?.thinkingReplay ?? 'drop'),
+    // Declared levels make it a reasoning model under any name, such as a gateway's own alias. A
+    // provider with interleaved thinking refuses or degrades a tool loop whose reasoning is missing.
+    thinkingReplay: thinkingLevelMap || model.thinkingEfforts ? 'native' : (known?.thinkingReplay ?? 'drop'),
     contract_id: null,
   }
   return applyModelConfiguration(record, model)

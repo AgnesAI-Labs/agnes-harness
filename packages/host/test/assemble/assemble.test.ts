@@ -1437,6 +1437,49 @@ describe('assemble', () => {
     expect(loaded?.module.runtimes).toBeUndefined()
   })
 
+  it.each([
+    [{ type: 'local', ref: 'local:workspace/mode' }, false],
+    [{ type: 'workspace', ref: 'workspace:mode' }, false],
+    [{ type: 'local', ref: 'local:home/mode' }, true],
+    [{ type: 'npm', ref: 'npm:@acme/mode@1.0.0' }, true],
+  ] as const)(
+    'lets a preset exported by a package from %o omit the untrusted envelope: %s',
+    async (source, allowed) => {
+      const vendor = '@acme/mode'
+      const directory = mkdtempSync(join(tmpdir(), 'agnes-preset-origin-'))
+      dirs.push(directory)
+      writeFileSync(
+        join(directory, 'package.json'),
+        JSON.stringify({ name: vendor, version: '1.0.0', exports: './index.js' }),
+      )
+      writeFileSync(join(directory, 'index.js'), 'export const marker = true\n')
+      const snapshot: RuntimeSnapshot = {
+        snapshotId: `sha256-${'a'.repeat(64)}`,
+        source,
+        profile: 'local-dev',
+        packageId: vendor,
+        version: '1.0.0',
+        integrity: `sha256-${'b'.repeat(64)}`,
+        treeIntegrity: hashDirectory(directory, { exclude: [] }),
+        capabilityHash: 'capability',
+        directory,
+        contributions: [],
+      }
+      const loading = loadRuntimePackage(
+        { snapshot, generation: 1, trusted: true },
+        {
+          import: async () => ({ presets: { mode: { name: 'mode', model: { untrusted_envelope: false } } } }),
+        },
+      )
+      if (allowed) expect((await loading)?.module.presets?.mode).toMatchObject({ name: 'mode' })
+      else
+        await expect(loading).rejects.toMatchObject({
+          code: 'E_PRESET_UNSUPPORTED',
+          detail: { capability: 'model.untrusted_envelope', source: 'mode' },
+        })
+    },
+  )
+
   it('does not import a snapshot package that declares neither plugins nor a module entry', async () => {
     const vendor = '@acme/static-bundle'
     const directory = mkdtempSync(join(tmpdir(), 'agnes-static-bundle-'))

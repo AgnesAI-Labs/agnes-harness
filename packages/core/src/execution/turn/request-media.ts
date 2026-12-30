@@ -178,6 +178,7 @@ export function transientToolImages(
     computer: {
       frames,
       limits: runtime.mediaLimits,
+      nonRead: runtime.toolImages.nonRead,
       maxCaptures: runtime.toolImages.capture.maxImagesPerModelRequest,
       captureSeqs: new Set(surface.filter((n) => origins.has(n.event.origin)).map((n) => n.seq)),
     },

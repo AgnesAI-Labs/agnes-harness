@@ -9,6 +9,8 @@ import { decodeSafeImageBytes, resolveImageDeliveryLimits, SafeImageError } from
 
 /** Hermes keeps the newest operation-before/during/after image-bearing tool result nodes. */
 export const REQUEST_MEDIA_NODE_WINDOW = 3
+/** Files read in one step are kept together, up to this many. Model and host limits can be lower. */
+export const READ_IMAGE_WINDOW = 8
 /** The provider compatibility floor frozen by the reference design. */
 const toolDelivery = resolveImageDeliveryLimits(undefined, 'tool')
 export const REQUEST_MEDIA_MIN_DIMENSION = toolDelivery.minDimension
@@ -219,7 +221,8 @@ function sortedCandidates(input: readonly RequestMediaCandidate[]): readonly Req
 function latestNodeSet(candidates: readonly RequestMediaCandidate[]): ReadonlySet<number> {
   const nodes: number[] = []
   for (const candidate of candidates) if (nodes.at(-1) !== candidate.nodeSeq) nodes.push(candidate.nodeSeq)
-  return new Set(nodes.slice(-REQUEST_MEDIA_NODE_WINDOW))
+  const reads = candidates.some((candidate) => candidate.sourceTool === 'read')
+  return new Set(nodes.slice(-(reads ? READ_IMAGE_WINDOW : REQUEST_MEDIA_NODE_WINDOW)))
 }
 
 export function requestMediaRoute(
@@ -230,23 +233,6 @@ export function requestMediaRoute(
   if (!hasEligibleImage) return 'text-only'
   if (mainModelInput.includes('image')) return 'native-image'
   return auxiliaryVisionAvailable ? 'auxiliary-vision' : 'text-only'
-}
-
-function canonicalBase64(bytes: Uint8Array): string {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-  let output = ''
-  for (let index = 0; index < bytes.length; index += 3) {
-    const a = bytes[index] as number
-    const hasB = index + 1 < bytes.length
-    const hasC = index + 2 < bytes.length
-    const b = hasB ? (bytes[index + 1] as number) : 0
-    const c = hasC ? (bytes[index + 2] as number) : 0
-    output += alphabet[a >>> 2]
-    output += alphabet[((a & 3) << 4) | (b >>> 4)]
-    output += hasB ? alphabet[((b & 15) << 2) | (c >>> 6)] : '='
-    output += hasC ? alphabet[c & 63] : '='
-  }
-  return output
 }
 
 function label(candidate: RequestMediaCandidate): string {
@@ -411,7 +397,7 @@ function buildSelected(
         mimeType: image.mime,
         width: image.width,
         height: image.height,
-        data: canonicalBase64(image.bytes),
+        data: Buffer.from(image.bytes).toString('base64'),
         untrustedLabel: label(candidate),
       }),
     )

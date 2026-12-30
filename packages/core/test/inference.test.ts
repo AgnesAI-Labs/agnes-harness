@@ -161,34 +161,43 @@ const mediaRuntime = {
   },
 }
 
-function mediaRegistry(toolName = 'computer_use', bytes = mediaPng, mime = 'image/png'): ToolRegistry {
+function mediaRegistry(
+  toolName = 'computer_use',
+  bytes = mediaPng,
+  mime = 'image/png',
+  delay = (_path: string) => 0,
+): ToolRegistry {
   const registry = new ToolRegistry()
   registry.add(
     {
       name: toolName,
       description: 'capture',
-      parameters: Type.Object({}),
+      parameters: toolName === 'read' ? Type.Object({ path: Type.String() }) : Type.Object({}),
       meta: {
         requiresImageInput: toolName === 'computer_use',
         isReadOnly: true,
         isDestructive: false,
         isConcurrencySafe: true,
-        isOpenWorld: true,
+        isOpenWorld: toolName !== 'read',
         replay: 'safe',
         costHint: undefined,
         deferLoading: undefined,
         requiresApproval: 'never',
       },
-      execute: async () => ({
-        content: [
-          { type: 'text', text: '1: Save button' },
-          {
-            type: 'image',
-            ref: { sha256: sha256Hex(bytes), size: bytes.byteLength, mime },
-            mime,
-          },
-        ],
-      }),
+      execute: async (args: { path?: string }) => {
+        const wait = delay(args.path ?? '')
+        if (wait) await new Promise((resolve) => setTimeout(resolve, wait))
+        return {
+          content: [
+            { type: 'text', text: '1: Save button' },
+            {
+              type: 'image',
+              ref: { sha256: sha256Hex(bytes), size: bytes.byteLength, mime },
+              mime,
+            },
+          ],
+        }
+      },
     } as never,
     toolName === 'computer_use'
       ? {
@@ -273,6 +282,157 @@ describe('Inference segment', () => {
     const headers = await log.scan({ type: 'request/header', limit: 10 })
     expect(headers.at(-1)?.data).toMatchObject({ media: { route: 'native-image' } })
   })
+
+  it.each([
+    { reads: 2, limit: 4, sent: 2 },
+    { reads: 5, limit: 4, sent: 4 },
+    { reads: 4, limit: 4, upload: true, sent: 3 },
+    { reads: 5, limit: 8, sent: 5 },
+    { reads: 8, limit: 8, sent: 8 },
+    { reads: 8, limit: 8, modelLimit: 4, sent: 4 },
+    { reads: 9, limit: 10, sent: 8 },
+  ])('delivers the images one step read together ($reads reads, limit $limit, $sent sent)', async (row) => {
+    let index = 0
+    const batch = (size: number): Script => [
+      sent(),
+      ...Array.from({ length: size }, (_, ordinal) => ({
+        type: 'toolcall_end' as const,
+        call: { toolUseId: '', name: 'read', args: { path: `frame-${index++}.png` }, ordinal },
+        via: 'native' as const,
+      })),
+      usage(),
+      { type: 'done', reason: 'toolUse' },
+    ]
+    const provider = fakeProvider([batch(2), batch(row.reads), textTurn('done'), textTurn('again')])
+    provider.models = () => [
+      {
+        ...primaryModel(['text', 'image']),
+        contextWindow: 131072,
+        inputLimits: { images: { maxPerRequest: row.modelLimit ?? row.limit } },
+      },
+    ]
+    // The first call of a step finishes last, so its result is stored last.
+    const delay = (path: string) => 80 - 6 * Number(/\d+/.exec(path)?.[0])
+    const { session, log } = await openSession({
+      provider,
+      registry: mediaRegistry('read', mediaPng, 'image/png', delay),
+      requestMedia: {
+        ...mediaRuntime,
+        mediaLimits: {
+          ...mediaRuntime.mediaLimits,
+          maxSelectedImages: row.limit,
+          maxSelectedBlocks: 2 * row.limit,
+        },
+      },
+      imageInputTokenFallback: ({ imageCount }) => ({ tokens: 128, imageCount }),
+    })
+    try {
+      const upload = {
+        type: 'image' as const,
+        mimeType: 'image/png',
+        data: Buffer.from(mediaPng).toString('base64'),
+      }
+      await session.enqueue('next-turn', {
+        content: [{ type: 'text', text: 'compare' }, ...(row.upload ? [upload] : [])],
+        actor,
+      })
+      const run = () => session.run({ until: 'turn-end', signal: new AbortController().signal })
+      const outcome = await run()
+      expect(outcome.reason, outcome.error?.message).toBe('completed')
+      const images = (i: number, role: string) =>
+        provider.requests[i]?.messages
+          .filter((m) => m.role === role)
+          .flatMap((m) => m.content.filter((b) => b.type === 'image')) ?? []
+      if (row.upload) expect(images(2, 'user')).toEqual([upload])
+      const results = provider.requests[2]?.messages.filter((m) => m.role === 'tool_result') ?? []
+      expect(results).toHaveLength(row.reads + 2)
+      expect(results.filter((m) => m.isError)).toEqual([])
+      const delivered = results.filter((m) => m.content.some((b) => b.type === 'image'))
+      // The newest calls of the step carry their pixels; the first ones of a larger step do not.
+      expect(delivered).toEqual(results.slice(-row.sent))
+      const omissions = results.filter((m) => JSON.stringify(m.content).includes('image omitted'))
+      expect(omissions).toEqual(results.slice(-row.reads, -row.sent))
+      const stored = await log.scan({ type: 'tool/result', limit: 100 })
+      const calls = stored.slice(2).map((e) => Number(e.sourceEventSeqs?.[0]))
+      expect(calls).not.toEqual(calls.toSorted((a, b) => a - b))
+      // A text follow-up sends the same receipts: same pixels, same notes.
+      await session.enqueue('next-turn', { content: [{ type: 'text', text: 'explain' }], actor })
+      expect((await run()).reason).toBe('completed')
+      expect(provider.requests[3]?.messages.filter((m) => m.role === 'tool_result')).toEqual(results)
+      if (row.upload) expect(images(3, 'user')).toEqual([upload])
+    } finally {
+      await session.close()
+    }
+  })
+
+  it.each([
+    // Uploads that fill the request leave no room, and reading again would not make any.
+    { reads: 1, uploads: 2, limit: 2, first: 0, later: 1, note: '[image omitted: 1]' },
+    { reads: 2, uploads: 2, limit: 2, first: 0, later: 0, note: '[image omitted: 1]' },
+    { reads: 2, uploads: 1, limit: 2, first: 1, later: 1, note: 'read it again on its own to see it]' },
+    // Room for everything: no note.
+    { reads: 1, uploads: 1, limit: 2, first: 1, later: 1, note: undefined },
+  ])(
+    'shares places between $uploads uploads and $reads images read (limit $limit)',
+    async ({ reads, uploads, limit, first, later, note }) => {
+      const provider = fakeProvider([
+        [
+          sent(),
+          ...Array.from({ length: reads }, (_, ordinal) => ({
+            type: 'toolcall_end' as const,
+            call: { toolUseId: '', name: 'read', args: { path: `page-${ordinal}.png` }, ordinal },
+            via: 'native' as const,
+          })),
+          usage(),
+          { type: 'done', reason: 'toolUse' },
+        ],
+        textTurn('done'),
+        textTurn('again'),
+        textTurn('new picture'),
+      ])
+      provider.models = () => [
+        {
+          ...primaryModel(['text', 'image']),
+          contextWindow: 131072,
+          inputLimits: { images: { maxPerRequest: limit } },
+        },
+      ]
+      const { session } = await openSession({
+        provider,
+        registry: mediaRegistry('read'),
+        requestMedia: mediaRuntime,
+        imageInputTokenFallback: ({ imageCount }) => ({ tokens: 128, imageCount }),
+      })
+      const upload = {
+        type: 'image' as const,
+        mimeType: 'image/png',
+        data: Buffer.from(mediaPng).toString('base64'),
+      }
+      const turn = async (content: unknown[]) => {
+        await session.enqueue('next-turn', { content, actor } as never)
+        const outcome = await session.run({ until: 'turn-end', signal: new AbortController().signal })
+        expect(outcome.reason, outcome.error?.message).toBe('completed')
+      }
+      const results = (i: number) => provider.requests[i]?.messages.filter((m) => m.role === 'tool_result')
+      const pictures = (i: number) =>
+        results(i)?.flatMap((m) => m.content.filter((b) => b.type === 'image')).length
+      try {
+        await turn([{ type: 'text', text: 'compare' }, ...Array.from({ length: uploads }, () => upload)])
+        expect(pictures(1)).toBe(first)
+        if (note) expect(JSON.stringify(results(1))).toContain(note)
+        else expect(JSON.stringify(results(1))).not.toContain('image omitted')
+        if (first === 0) expect(JSON.stringify(results(1))).not.toContain('read it again')
+        await turn([{ type: 'text', text: 'explain' }])
+        expect(pictures(2)).toBe(later)
+        // A newer upload replaces the reading step as a whole: nothing to report on old receipts.
+        await turn([{ type: 'text', text: 'and this' }, upload])
+        expect(pictures(3)).toBe(0)
+        expect(JSON.stringify(results(3))).not.toContain('image omitted')
+      } finally {
+        await session.close()
+      }
+    },
+  )
 
   it('writes no request-media-window diagnostic when only plain messages fall outside the scan', async () => {
     const provider = fakeProvider([textTurn('one'), textTurn('two'), textTurn('three'), textTurn('four')])
@@ -516,7 +676,7 @@ describe('Inference segment', () => {
     expect(names(0)).not.toContain('ask_user')
     expect(names(0)).not.toContain('trusted_action')
     expect(JSON.stringify(provider.requests[0]?.messages)).toContain(
-      JSON.stringify(unattendedNote('English')).slice(1, -1),
+      JSON.stringify(unattendedNote('English', false, false)).slice(1, -1),
     )
     // The system prompt stays the attended one: the note travels as a live tail note.
     expect(provider.requests[0]?.system).not.toContain('unattended')
@@ -595,6 +755,72 @@ describe('Inference segment', () => {
     expect(JSON.stringify(ended)).not.toContain('artifact-reader-secret')
   })
 
+  it.each([
+    { name: 'thinking levels', record: { reasoning: true, thinkingLevelMap: { high: 'high', max: 'max' } } },
+    {
+      name: 'compatibility settings',
+      record: { compat: { maxTokensField: 'max_tokens', supportsStore: false } },
+    },
+  ])('answers an image request to a model with $name', async ({ record }) => {
+    const provider = fakeProvider([toolTurn('computer_use', {}), textTurn('done')])
+    Object.assign(provider, { models: () => [{ ...primaryModel(['text', 'image']), ...record }] })
+    const preset = presetDefaults()
+    const thinking = {
+      ...preset.model.thinking,
+      ...('reasoning' in record ? { primary: 'max' as const } : {}),
+    }
+    const { session } = await openSession({
+      provider,
+      preset: { ...preset, model: { ...preset.model, thinking } },
+      registry: mediaRegistry(),
+      requestMedia: mediaRuntime,
+      imageInputTokenFallback: ({ imageCount }) => ({ tokens: 128, imageCount }),
+      hostToolDispatch: {
+        dispatch: async (input) => ({ phase: 'responded', result: await input.invoke() }),
+      },
+    })
+    await session.enqueue('next-turn', { content: [{ type: 'text', text: 'capture' }], actor })
+    await session.acceptInput()
+    await session.runInference()
+    await session.runToolsPhase()
+    expect(await session.runInference()).toEqual({ phase: 'checkpoint' })
+    const types = provider.requests[1]?.messages.flatMap((m) => m.content.map((b) => b.type))
+    expect(types?.filter((type) => type === 'image')).toHaveLength(1)
+  })
+
+  it.each([undefined, 'tool_search', 'tool_describe'])(
+    'names the discovery tools in the unattended note only when offered (%s), once through the closing request',
+    async (name) => {
+      const registry = readRegistry()
+      if (name)
+        registry.add({ ...(readTool() as ToolDef), name }, { source: 'agnes/mcp-search', trust: 'builtin' })
+      const provider = fakeProvider([toolTurn('read', {}), textTurn('done')])
+      const { session } = await openSession({ provider, registry })
+      await session.enqueue('next-turn', {
+        content: [{ type: 'text', text: 'recover the file' }],
+        actor: { ...actor, attrs: { interaction: 'unattended' } },
+        maxSteps: 1,
+        wrapUpOnMaxSteps: true,
+      })
+      await session.run({ until: 'turn-end', signal: new AbortController().signal })
+      expect(provider.requests.map((request) => request.tools.map((tool) => tool.name))).toEqual([
+        name ? ['read', name] : ['read'],
+        [],
+      ])
+      const notes = provider.requests.map((request) =>
+        request.messages.flatMap((message) =>
+          message.content.flatMap((block) =>
+            block.type === 'text' && block.text.includes('Unattended run\n') ? [block.text] : [],
+          ),
+        ),
+      )
+      expect(notes[0]).toHaveLength(1)
+      expect(notes[0]?.[0]?.endsWith(`\n${unattendedNote('English', false, name !== undefined)}`)).toBe(true)
+      // The closing request offers no tools at all; the note in force is not sent a second time.
+      expect(notes[1]).toEqual(notes[0])
+    },
+  )
+
   it('keeps auxiliary routing closed without the private P0 admission and sends text only', async () => {
     const provider = fakeProvider([toolTurn(auxiliaryMediaTool, {}), textTurn('done')])
     Object.assign(provider, { models: () => [primaryModel(['text'])] })
@@ -635,7 +861,10 @@ describe('Inference segment', () => {
     expect(headers.at(-1)?.data).toMatchObject({ media: { route: 'text-only' } })
   })
 
-  it('settles auxiliary vision before deriving the text-only primary request', async () => {
+  it.each([
+    ['in the envelope', undefined],
+    ['plainly', false],
+  ] as const)('settles auxiliary vision before the text-only request, sent %s', async (_, envelope) => {
     let now = 1_757_203_200_000
     const provider = fakeProvider([
       toolTurn(auxiliaryMediaTool, {}),
@@ -671,6 +900,7 @@ describe('Inference segment', () => {
           ...preset.model,
           route: { ...preset.model.route, image: 'aux' },
           id: { ...preset.model.id, image: 'vision' },
+          ...(envelope === false ? { untrustedEnvelope: envelope } : {}),
         },
       },
       registry: mediaRegistry(auxiliaryMediaTool),
@@ -710,7 +940,7 @@ describe('Inference segment', () => {
     ).toBe(true)
     expect(JSON.stringify(provider.requests[1])).toContain('1: Save button')
     expect(JSON.stringify(provider.requests[3])).toContain('Save is visible')
-    expect(JSON.stringify(provider.requests[3])).toContain('<untrusted id=')
+    expect(JSON.stringify(provider.requests[3]).includes('<untrusted id=')).toBe(envelope !== false)
     expect(provider.requests[3]?.derivedHash).toBe(provider.requests[2]?.derivedHash)
     const headers = await log.scan({ type: 'request/header', limit: 10 })
     expect(headers.at(-1)?.data).toMatchObject({ media: { route: 'auxiliary-vision' } })
@@ -1766,6 +1996,31 @@ describe('Inference segment', () => {
       )
       expect(await log.scan({ type: 'cost/ledger', limit: 10 })).toHaveLength(2)
       expect(session.pendingEffects()).toEqual([])
+    },
+  )
+
+  it.each([true, false])(
+    'tells the retry about a dropped request only when a tool call had begun: %s',
+    async (begun) => {
+      const { session, provider } = await primed([
+        [
+          sent(),
+          ...(begun ? ([{ type: 'toolcall_delta', delta: '{"pa' }] satisfies Script) : []),
+          { type: 'error', reason: 'error', code: 'TRANSPORT', message: 'dropped', retryable: true },
+        ],
+        textTurn('recovered'),
+      ])
+      session.preset.model.retry.baseDelayMs = 0
+      expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+        'completed',
+      )
+      expect(provider.requests).toHaveLength(2)
+      const retry = JSON.stringify(provider.requests[1]?.messages)
+      const note =
+        'The previous model request was interrupted (TRANSPORT). Its unfinished response was discarded and its tool calls were not executed.'
+      if (begun) expect(retry).toContain(note)
+      else expect(retry).not.toContain('interrupted')
+      expect(retry).not.toContain('{\\"pa')
     },
   )
 

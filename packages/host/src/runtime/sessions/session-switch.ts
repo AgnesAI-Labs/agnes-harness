@@ -83,7 +83,12 @@ export function resolveSessionPresetSwitch(
   assertSandboxUnchanged(a, session.preset, resolved, name)
   if (a.immutablePresets.has(session.preset.name) && session.preset.name === resolved.view.name)
     return { ...resolved, view: { ...resolved.view, model: structuredClone(session.preset.model) } }
-  return resolved
+  return { ...resolved, view: pinnedView(profile, a, resolved.view) }
+}
+
+/** The view with real routes and models in place of `default`, which names none a turn could call. */
+function pinnedView(profile: ResolvedProfile, a: Assembled, view: ResolvedPreset['view']) {
+  return pinPresetRoutes(view, materializeRoutes(view, profile, a.modelAdapterCatalog()))
 }
 
 export async function applySessionPresetSwitch(
@@ -198,10 +203,7 @@ export async function replaySwitchesOnOpen(
   // supersedes that initial snapshot, even after switching away and back to the original name.
   if (lastPreset) {
     const resolved = validatePresetSwitch(profile, a, lastPreset.to, session.preset.permission)
-    applyPresetInMemory(
-      session,
-      pinPresetRoutes(resolved.view, materializeRoutes(resolved.view, profile, a.modelAdapterCatalog())),
-    )
+    applyPresetInMemory(session, pinnedView(profile, a, resolved.view))
   }
   // Latest switch per slot across the whole ledger, not a 200-row window: a busy slot must not
   // push a quiet slot's last switch out of the restore set. Model rows at or before the last

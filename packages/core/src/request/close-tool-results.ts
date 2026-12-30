@@ -3,7 +3,7 @@ import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { RequestMessage } from './mint.js'
 
 /** The user line placed between a summary and an assistant message that directly follows it. */
-const SUMMARY_BRIDGE_TEXT =
+export const SUMMARY_BRIDGE_TEXT =
   '[harness] Earlier context was compacted into the summary above; the current turn continues.'
 
 export type ToolCallOrderEntry = {

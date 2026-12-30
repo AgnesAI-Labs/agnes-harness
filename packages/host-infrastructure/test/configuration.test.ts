@@ -1741,6 +1741,41 @@ it("a declared thinkingEfforts object overrides the installed catalogue's reason
   expect(resolved).toMatchObject({ reasoning: true, thinkingLevelMap: { high: 'high' } })
 })
 
+it('replays the reasoning of a model with declared thinking levels the known-model table does not have', async () => {
+  const server = await fixture('gateway-alias')
+  const root = await home()
+  const service = createConfigurationService({ home: root, profile: 'local-dev' })
+  await service.save({
+    providerId: 'openai-compatible',
+    accountId: 'gateway',
+    label: 'gateway',
+    baseUrl: server.baseUrl,
+    model: 'gateway-alias',
+    models: [{ id: 'gateway-alias', name: 'gateway-alias' }],
+  } as never)
+  const resolved = async (thinkingEfforts?: unknown) => {
+    const configPath = await savedModelPath(root)
+    const stored = JSON.parse(await readFile(configPath, 'utf8')) as {
+      accounts: Array<{ models: Array<{ id: string; thinkingEfforts?: unknown }> }>
+    }
+    for (const row of stored.accounts[0]?.models ?? []) row.thinkingEfforts = thinkingEfforts
+    await writeFile(configPath, JSON.stringify(stored))
+    const input = await createConfigurationService({ home: root, profile: 'local-dev' }).profileInput()
+    return input.provider?.routes
+      ?.flatMap((route) => route.models ?? [])
+      .find((model) => model.id === 'gateway-alias')
+  }
+  const undeclared = await resolved()
+  expect(undeclared).toMatchObject({ reasoning: false, thinkingReplay: 'drop' })
+  expect(await resolved(false)).toEqual(undeclared)
+  expect(await resolved({ max: 'max' })).toEqual({
+    ...undeclared,
+    reasoning: true,
+    thinkingLevelMap: { max: 'max' },
+    thinkingReplay: 'native',
+  })
+})
+
 it('a declared thinkingEfforts: false forces off reasoning even for a catalogue model that claims it', async () => {
   const entry = getApiKeyProvider('openai')
   if (!entry) throw new Error('openai registry entry missing')

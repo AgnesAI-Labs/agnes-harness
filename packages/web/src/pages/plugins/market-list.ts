@@ -1,9 +1,26 @@
-import type { PackageCatalogDescriptor } from '@agnes/protocol'
+import { type PackageCatalogDescriptor, resolvePluginMetadata } from '@agnes/protocol'
 import { discoverableAgent } from '@agnes/web-admin/agents'
 import type { PluginView } from './admin-view.js'
 import { compareSemver, resolveCommunityInstallState } from './community-install-state.js'
 import { type CommunityRepository, communityText } from './community-market.js'
+import { marketDisplayName } from './market-presentation.js'
 import { matchesPluginFilters, type PluginSource, pluginSource } from './plugins-tab.js'
+
+function localizedValues(value: CommunityRepository['title'] | CommunityRepository['summary']): string[] {
+  if (!value) return []
+  if (typeof value === 'string') return [value]
+  return Object.values(value).filter((item): item is string => typeof item === 'string' && item.length > 0)
+}
+
+function unscopedName(id: string): string | undefined {
+  const slash = id.indexOf('/')
+  return slash >= 0 && slash + 1 < id.length ? id.slice(slash + 1) : undefined
+}
+
+function lowerTerms(values: readonly (string | undefined)[]): string[] {
+  return values.filter((value): value is string => Boolean(value)).map((value) => value.toLowerCase())
+}
+
 export function repositoryKey(row: CommunityRepository) {
   return `community:${typeof row.id === 'string' ? row.id : row.name || row.fullName}`
 }
@@ -39,26 +56,106 @@ export function communityRows({
   query,
   kind,
   unknown,
-  locale,
-}: Filters & { items: readonly CommunityRepository[] | undefined; query: string; locale: string }) {
-  const keyword = query.toLowerCase()
+}: Filters & { items: readonly CommunityRepository[] | undefined; query: string }) {
+  const keyword = query.trim().toLowerCase()
   return !source || source === 'community'
     ? (items ?? []).filter((row) => {
         const version = row.versions?.[0]
         const provides = version && 'compatibility' in version ? version.provides : undefined
         if (unknown ? provides !== undefined : kind && !provides?.includes(kind)) return false
-        return `${row.id} ${row.name ?? ''} ${communityText(row.title, locale)} ${communityText(row.summary, locale)} ${row.fullName} ${row.description} ${row.author ?? ''}`
+        if (!keyword) return true
+        return [
+          typeof row.id === 'string' ? row.id : undefined,
+          row.name,
+          ...localizedValues(row.title),
+          ...localizedValues(row.summary),
+          row.fullName,
+          row.description,
+          row.author,
+        ]
+          .filter((value): value is string => typeof value === 'string' && value.length > 0)
+          .join(' ')
           .toLowerCase()
           .includes(keyword)
       })
     : []
 }
+
+type MarketCatalogEntry = {
+  key: string
+  group: PackageCatalogDescriptor[]
+  upgrades: PackageCatalogDescriptor[]
+  upgrade: string | undefined
+  installedVersion: string | undefined
+}
+
+type MarketCommunityEntry = {
+  key: string
+  row: CommunityRepository
+  upgrade: string | undefined
+}
+
+type MarketLocale = Parameters<typeof resolvePluginMetadata>[1]
+
+function searchRank(
+  entry: MarketCatalogEntry | MarketCommunityEntry,
+  keyword: string,
+  locale: MarketLocale,
+): { tier: number; offset: number } {
+  let primary: string[]
+  let secondary: string[]
+  if ('group' in entry) {
+    const item = entry.group[0]
+    if (!item) return { tier: 4, offset: 0 }
+    const purpose = resolvePluginMetadata(item.metadata, locale)
+    const displayName = marketDisplayName(purpose?.displayName ?? item.id, purpose?.summary ?? '', locale)
+    primary = lowerTerms([
+      displayName,
+      item.metadata?.displayName,
+      ...Object.values(item.metadata?.locales ?? {}).map((value) => value.displayName),
+      item.id,
+      unscopedName(item.id),
+    ])
+    secondary = lowerTerms(item.contributions.map((value) => value.id))
+  } else {
+    const { row } = entry
+    const description = communityText(row.summary, locale) || row.description || ''
+    const displayName = marketDisplayName(
+      communityText(row.title, locale) || row.name || row.fullName,
+      description,
+      locale,
+    )
+    const idText = typeof row.id === 'string' ? row.id : undefined
+    primary = lowerTerms([
+      displayName,
+      ...localizedValues(row.title),
+      row.name,
+      idText,
+      row.name ? unscopedName(row.name) : undefined,
+      idText ? unscopedName(idText) : undefined,
+    ])
+    secondary = lowerTerms([row.author, row.fullName])
+  }
+  if (primary.some((text) => text === keyword)) return { tier: 0, offset: 0 }
+  if (primary.some((text) => text.startsWith(keyword))) return { tier: 1, offset: 0 }
+  let minOffset = Number.POSITIVE_INFINITY
+  for (const text of primary) {
+    const index = text.indexOf(keyword)
+    if (index >= 0 && index < minOffset) minOffset = index
+  }
+  if (minOffset < Number.POSITIVE_INFINITY) return { tier: 2, offset: minOffset }
+  if (secondary.some((text) => text.includes(keyword))) return { tier: 3, offset: 0 }
+  return { tier: 4, offset: 0 }
+}
+
 export function marketEntries(
   groups: ReturnType<typeof catalogGroups>,
   community: ReturnType<typeof communityRows>,
   installedById: ReadonlyMap<string, State['installed'][number]>,
   communityCompatibilityKnown: boolean,
   filtered: boolean,
+  query = '',
+  locale: MarketLocale = 'en',
 ) {
   const communityInstallStates = new Map(
     community.map((row) => [
@@ -99,8 +196,8 @@ export function marketEntries(
     }
   })
   // Let users discover both sources on the first screen. Keep each source's order
-  // and preserve the catalog order for search, filters and update results.
-  const ordered: ((typeof packages)[number] | (typeof repositories)[number])[] = []
+  // and preserve the catalog order for filter/update views; rank by match relevance when searching.
+  const ordered: (MarketCatalogEntry | MarketCommunityEntry)[] = []
   if (filtered) ordered.push(...packages, ...repositories)
   else {
     for (let i = 0; i < Math.max(packages.length, repositories.length); i++) {
@@ -109,6 +206,16 @@ export function marketEntries(
       if (local) ordered.push(local)
       if (indexed) ordered.push(indexed)
     }
+  }
+  const keyword = query.trim().toLowerCase()
+  if (keyword) {
+    const ranks = new Map(ordered.map((entry) => [entry.key, searchRank(entry, keyword, locale)]))
+    ordered.sort((left, right) => {
+      const a = ranks.get(left.key)
+      const b = ranks.get(right.key)
+      if (!a || !b) return 0
+      return a.tier - b.tier || a.offset - b.offset
+    })
   }
   return { entries: new Map(ordered.map((entry) => [entry.key, entry])), communityInstallStates }
 }

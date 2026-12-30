@@ -414,6 +414,129 @@ describe('filesystem checkpoint seam', () => {
     await expect(h.make(two)).rejects.toThrow(/E_CHECKPOINT_IDENTITY/)
   })
 
+  // What a first init leaves when its process is killed: each step it had not reached is removed.
+  it.each<[string, string[], string?]>([
+    ['only the directory', ['hooks', 'info', 'objects', 'refs', 'config', 'HEAD', 'identity.json']],
+    ['folders without config', ['config', 'HEAD', 'identity.json']],
+    ['config without HEAD', ['HEAD', 'identity.json']],
+    ['no identity', ['identity.json']],
+    ['an empty identity', [], ''],
+    ['half an identity', [], '{"schema":1,"workspaceHash":"0f'],
+  ])('finishes a first initialization that stopped with %s', async (_state, unreached, identity) => {
+    const h = await setup()
+    const hash = h.deps.workspaceHash(realpathSync(h.workspace))
+    const gitdir = join(h.data, 'checkpoints', hash.slice(0, 16))
+    await h.make()
+    for (const name of unreached) await fs.rm(join(gitdir, name), { recursive: true })
+    if (identity !== undefined) await fs.writeFile(join(gitdir, 'identity.json'), identity)
+    const seam = await h.make()
+    await fs.writeFile(join(h.workspace, 'a.txt'), 'before')
+    const { id } = await seam.snapshot(['a.txt'], 'turn/1')
+    await fs.writeFile(join(h.workspace, 'a.txt'), 'after')
+    await (await h.make()).rewind(id)
+    expect(await fs.readFile(join(h.workspace, 'a.txt'), 'utf8')).toBe('before')
+    const other = { ...h.deps, workspaceHash: () => `${hash.slice(0, 16)}${'f'.repeat(48)}` }
+    await expect(h.make(other)).rejects.toThrow(/E_CHECKPOINT_IDENTITY: repository prefix collision/)
+  })
+
+  it.each<[string, 'objects' | 'refs', string?]>([
+    ['missing', 'objects'],
+    ['missing', 'refs'],
+    ['empty', 'objects', ''],
+    ['half written', 'objects', '{"schema":1,"workspaceHash":"0f'],
+  ])('refuses a repository whose identity is %s once it holds %s', async (_state, kept, identity) => {
+    const h = await setup()
+    const hash = h.deps.workspaceHash(realpathSync(h.workspace))
+    const gitdir = join(h.data, 'checkpoints', hash.slice(0, 16))
+    const path = join(gitdir, 'identity.json')
+    await fs.writeFile(join(h.workspace, 'a.txt'), 'before')
+    await (await h.make()).snapshot(['a.txt'], 'turn/1')
+    await fs.rm(join(gitdir, kept === 'refs' ? 'objects' : 'refs'), { recursive: true })
+    if (identity === undefined) await fs.rm(path)
+    else await fs.writeFile(path, identity)
+    const names = await fs.readdir(gitdir, { recursive: true })
+    await expect(h.make()).rejects.toThrow(/E_CHECKPOINT_IDENTITY: missing or incomplete identity/)
+    expect(await fs.readdir(gitdir, { recursive: true })).toEqual(names)
+    if (identity !== undefined) expect(await fs.readFile(path, 'utf8')).toBe(identity)
+  })
+
+  // Two standalone runs can open one new workspace at once; nothing locks the data directory between them.
+  it.each(['read', 'list', 'mkdir'] as const)(
+    'opens a new repository that another process finishes and uses at its first %s',
+    async (step) => {
+      const h = await setup()
+      const hash = h.deps.workspaceHash(realpathSync(h.workspace))
+      await fs.writeFile(join(h.workspace, 'a.txt'), 'before')
+      const dataFs = realFs(h.data)
+      const written: string[] = []
+      let other: string | undefined
+      const meanwhile = async () => {
+        if (other !== undefined) return
+        other = ''
+        other = (await (await h.make()).snapshot(['a.txt'], 'turn/1')).id
+      }
+      const shadow = new ShadowGit(
+        {
+          ...dataFs,
+          read: async (path) => {
+            const found = await dataFs.read(path).catch((error: unknown) => ({ error }))
+            if (step === 'read') await meanwhile()
+            if ('error' in found) throw found.error
+            return found
+          },
+          list: async (path) => {
+            if (step === 'list') await meanwhile()
+            return dataFs.list(path)
+          },
+          mkdir: async (path) => {
+            if (step === 'mkdir') await meanwhile()
+            await dataFs.mkdir(path)
+          },
+          write: async (path, data) => {
+            written.push(path)
+            await dataFs.write(path, data)
+          },
+        },
+        `checkpoints/${hash.slice(0, 16)}`,
+      )
+      await shadow.init({ workspaceHash: hash })
+      expect((await shadow.list()).map(({ id }) => id)).toEqual([other])
+      // A write truncates first, so rewriting an identity in use could lose it for good.
+      expect(written.filter((path) => path.endsWith('identity.json'))).toEqual([])
+    },
+  )
+
+  it.each(['FS_STALE_VERSION', 'EBUSY', 'ENOENT'])(
+    'starts over when another process writes the same new repository (%s)',
+    async (code) => {
+      const h = await setup()
+      const hash = h.deps.workspaceHash(realpathSync(h.workspace))
+      await fs.writeFile(join(h.workspace, 'a.txt'), 'before')
+      const dataFs = realFs(h.data)
+      let other: string | undefined
+      const write: typeof dataFs.write = async (path, data) => {
+        if (other === undefined && path.endsWith('identity.json')) {
+          other = ''
+          other = (await (await h.make()).snapshot(['a.txt'], 'turn/1')).id
+          throw Object.assign(new Error('refused'), { code })
+        }
+        await dataFs.write(path, data)
+      }
+      const shadow = new ShadowGit({ ...dataFs, write }, `checkpoints/${hash.slice(0, 16)}`)
+      await shadow.init({ workspaceHash: hash })
+      expect((await shadow.list()).map(({ id }) => id)).toEqual([other])
+    },
+  )
+
+  it('gives up on a new repository whose files stay refused', async () => {
+    const h = await setup()
+    const refused = Object.assign(new Error('refused'), { code: 'FS_STALE_VERSION' })
+    const dataFs = { ...realFs(h.data), write: () => Promise.reject(refused) }
+    await expect(new ShadowGit(dataFs, 'refused').init({ workspaceHash: 'a'.repeat(64) })).rejects.toBe(
+      refused,
+    )
+  })
+
   it('serializes concurrent snapshots into complete, independently readable refs', async () => {
     const h = await setup()
     await fs.writeFile(join(h.workspace, 'a.txt'), 'same')

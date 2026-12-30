@@ -1,7 +1,11 @@
 import { withTimeout } from '@agnes/core-effects/effects/wrap'
-import type { RequestHeader as RequestHeaderData, RequestBody as WireBody } from '@agnes/protocol'
+import type {
+  ModelRecord,
+  RequestHeader as RequestHeaderData,
+  RequestBody as WireBody,
+} from '@agnes/protocol'
 import { inputBound } from '../../request/model-limits.js'
-import { onlyFrameImages } from '../../request/to-provider.js'
+import { isFrameBudgetWire } from '../../request/to-provider.js'
 import {
   attemptProviderCount,
   calibrationFingerprint,
@@ -52,8 +56,7 @@ export function wireImageCount(wire: WireBody): number {
   return count
 }
 
-// These transport options change serialization, but cannot add a prompt or
-// template. Only the adapter can bound the rendered request including them.
+// Restrict temporary computer frames to options that only change serialization.
 const frameOptions = new Set([
   'supportsStore',
   'maxTokensField',
@@ -62,6 +65,25 @@ const frameOptions = new Set([
   'supportsStrictMode',
   'supportsMidConvoSystemMessages',
 ])
+
+/** Input of the server's own chat template, which can turn it into any amount of text. */
+const TEMPLATE_INPUT = new Set(['chatTemplateKwargs', 'chatTemplateArgs'])
+
+/**
+ * Upper bound of what thinking and compatibility settings add when the adapter renders the wire:
+ * their own bytes, the names of the fields, and the framing some settings add to messages and tools.
+ * A token covers at least one byte. The allowances are those of the adapter's local bound.
+ */
+function settingsBound(wire: WireBody, record: ModelRecord | undefined, images: number): number {
+  const declared = [record?.compat, record?.thinkingLevelMap].filter((v) => Object.keys(v ?? {}).length > 0)
+  const thinking = wire.sampling?.thinking !== undefined && wire.sampling.thinking !== 'off'
+  if (!thinking && !declared.length) return 0
+  return (
+    Buffer.byteLength(JSON.stringify(declared)) +
+    1024 +
+    128 * (wire.messages.length + wire.tools.length + images)
+  )
+}
 
 export async function fallbackImageInputTokens(
   s: SessionImpl,
@@ -76,16 +98,11 @@ export async function fallbackImageInputTokens(
   const priced = typeof s.d.provider.catalogPricing === 'function'
   const record = s.d.provider.models().find((r) => r.route === wire.route && r.id === wire.model)
   const compat = Object.keys(record?.compat ?? {})
-  const mapped =
-    compat.length > 0 ||
-    Object.keys(record?.thinkingLevelMap ?? {}).length > 0 ||
-    (wire.sampling?.thinking !== undefined && wire.sampling.thinking !== 'off')
   if (
     (priced && !record) ||
     wire.contractId !== null ||
     record?.contract_id != null ||
-    (mapped &&
-      (!record || !onlyFrameImages(wire, imageCount) || !compat.every((key) => frameOptions.has(key)))) ||
+    compat.some((key) => TEMPLATE_INPUT.has(key)) ||
     Object.entries(record?.samplingParams ?? {}).some(
       ([key, value]) =>
         !Number.isFinite(value) ||
@@ -93,11 +110,14 @@ export async function fallbackImageInputTokens(
     )
   )
     return null
-  // A reasoning route cannot use the raw wire alone. Require a finite
-  // adapter envelope as well as the Host's verified placeholder measurement.
-  const rendered = mapped ? s.d.provider.localBounds?.(wire)?.requestBytes : 1
-  if (rendered === undefined || !Number.isSafeInteger(rendered) || rendered <= 0) return null
   try {
+    const settings = settingsBound(wire, record, imageCount)
+    if (settings > 0 && isFrameBudgetWire(wire)) {
+      if (!record || !compat.every((key) => frameOptions.has(key))) return null
+      // Require a bounded transport, but count image tokens by pixels, not Base64 bytes.
+      const bytes = s.d.provider.localBounds?.(wire)?.requestBytes
+      if (bytes === undefined || !Number.isSafeInteger(bytes) || bytes <= 0) return null
+    }
     const bound = await withTimeout(
       Promise.resolve(fallback({ wire, ...(media ? { media } : {}), imageCount, signal })),
       5000,
@@ -109,7 +129,7 @@ export async function fallbackImageInputTokens(
       Number.isSafeInteger(bound.imageCount) &&
       Number.isSafeInteger(bound.tokens) &&
       bound.tokens > 0
-      ? Math.max(bound.tokens, rendered)
+      ? bound.tokens + settings
       : null
   } catch (error) {
     await s.diag('budget-recount', {

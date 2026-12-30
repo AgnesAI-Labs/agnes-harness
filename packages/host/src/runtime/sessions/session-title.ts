@@ -1,8 +1,9 @@
-import type { Event } from '@agnes/core'
+import { type Event, unattendedTrigger } from '@agnes/core'
+import { redactSecrets } from '@agnes/extension-api'
 import { readSessionTitle, SESSION_TITLE_EVENT, type SessionTitleRecord } from '@agnes/protocol'
 import type { HostSession } from '../lifecycle/host.js'
 import { recoverTitleCosts, TITLE_COST_EVENT, titleEffectId } from './title-accounting.js'
-import { bounded, generateTitleWithModelSnapshot } from './title-generator.js'
+import { bounded, generateTitleWithModelSnapshot, normalizeSessionTitle } from './title-generator.js'
 
 export { normalizeSessionTitle } from './title-generator.js'
 
@@ -26,6 +27,13 @@ const plainText = (data: unknown): string => {
         .map((block) => block.text)
         .join('\n')
     : ''
+}
+
+/** The first sentence of a prompt, for a session no model is asked to title. */
+function firstSentence(prompt: string): string | undefined {
+  const line = prompt.split('\n').find((row) => row.trim()) ?? ''
+  const [first] = new Intl.Segmenter(undefined, { granularity: 'sentence' }).segment(line.trim())
+  return normalizeSessionTitle(redactSecrets(first?.segment ?? '').replace(/\p{Cc}+/gu, ' '))
 }
 
 /** A same-named extension event must not hide trusted, persisted metadata. */
@@ -71,6 +79,7 @@ export async function startSessionTitle(
   let currentTurn: number | undefined
   let eligible = false
   let firstPrompt = ''
+  let unattended = false
   let titleLocale: SessionTitleRecord['titleLocale']
   let started = false
   const submit = (work: () => Promise<void>) => {
@@ -125,6 +134,7 @@ export async function startSessionTitle(
       }
       if (event.type === 'user/message' && eligible && !replay) {
         firstPrompt = clip(plainText(event.data), 3000)
+        unattended = unattendedTrigger(event)
         const locale = (event.data as { titleLocale?: unknown }).titleLocale
         titleLocale = locale === 'en' || locale === 'zh-CN' ? locale : undefined
       }
@@ -150,6 +160,13 @@ export async function startSessionTitle(
             ...(titleLocale ? { titleLocale } : {}),
             budgetCap: session.preset.budget.perRequestCap,
             treeBudgetCap: session.preset.treeBudgetCredits,
+          }
+          if (unattended && session.preset.model.unattended === 'result') {
+            const title = firstSentence(firstPrompt)
+            // No title request will consume the prompt. Keep only the redacted title in this record.
+            if (title)
+              submit(() => save({ ...pending, prompt: '', status: 'generated', title, fromPrompt: true }))
+            continue
           }
           const override = events.find(
             (row) => row.type === 'x/core/turn-budget' && (row.data as { turn?: number }).turn === data.turn,

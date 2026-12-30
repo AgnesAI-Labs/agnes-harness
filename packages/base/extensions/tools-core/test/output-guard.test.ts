@@ -13,7 +13,7 @@ import {
   refBlock,
   spillLocator,
 } from '../src/guards/output.js'
-import { collapseRepeatedLines } from '../src/guards/repeated-output.js'
+import { canCollapse, collapseRepeatedLines } from '../src/guards/repeated-output.js'
 import { readTool } from '../src/tools/read.js'
 
 // These cases were written against an 8 KiB limit, and the sizes below are built from it, so they
@@ -60,6 +60,9 @@ describe('guardOutput', () => {
     ).toContain('… repeated 2 times …')
     const distinct = 'alpha\nbeta\ngamma\n' + tail
     expect(collapseRepeatedLines(distinct)).toBe(distinct)
+    const restricted = ctxOf({ collapseRepeatedOutput: true })
+    Object.assign(restricted.tools, { availability: () => ({ status: 'unavailable', reason: 'policy' }) })
+    expect(await guardOutput(restricted, text, { collapse: true })).toEqual({ text, truncated: false })
     const failed = ctxOf({ collapseRepeatedOutput: true, artifactsFail: 'offline' })
     expect(await guardOutput(failed, text, { collapse: true })).toEqual({ text, truncated: false })
   })
@@ -72,6 +75,20 @@ describe('guardOutput', () => {
     expect(result.text).toContain('… repeated')
     expect(result.text.endsWith('[exit 0]')).toBe(true)
     expect(new TextDecoder().decode(await ctx.artifacts.get(result.ref!))).toBe(text)
+  })
+
+  it.each([
+    ['plain lines', 'step 1\nstep 2\n', 'warning\n', false, true],
+    ['a bracketed log', '[12:00:01] step 1\n[12:00:02] step 2\n', '', false, true],
+    ['a log that ends in JSON', 'step 1\n[\n  1,\n  2\n]\n', '', false, true],
+    ['a JSON array', '\n [\n  1,\n  2\n]\n', '', false, false],
+    ['a JSON object after a byte order mark', '\ufeff{\n  "a": 1\n}\r\n', '', false, false],
+    ['JSON on stderr only', 'step 1\n', '{ "a": 1 }', false, false],
+    ['JSON records', '{"id":1}\n{"id":2}\n', '', false, false],
+    ['JSON arrays on stderr', '', '[1, 2]\r\n[3, 4]\r\n', false, false],
+    ['only a part of the output', 'step 1\nstep 2\n', '', true, false],
+  ])('decides from the raw streams whether %s may collapse', (_name, stdout, stderr, partial, expected) => {
+    expect(canCollapse({ stdout, stderr }, partial)).toBe(expected)
   })
 
   it('passes small output through without touching the artifact store', async () => {
@@ -284,6 +301,10 @@ describe('guardOutput', () => {
     expect(stored.startsWith('prefix界🌲')).toBe(true)
     expect(stored.endsWith('界🌲suffix')).toBe(true)
     expect(stored).toContain('[artifact size limit reached; middle omitted]')
+    const log = ('progress ' + 'x'.repeat(16_384) + '\n').repeat(1024)
+    const bounded = await guardOutput(ctxOf({ collapseRepeatedOutput: true }), log, { collapse: true })
+    expect(bounded.text).toContain('bounded output stored')
+    expect(bounded.truncation?.totalBytes).toBe(byteLength(log))
   })
 
   it('does not split a surrogate pair at the head or tail boundary', async () => {

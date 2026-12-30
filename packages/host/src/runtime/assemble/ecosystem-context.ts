@@ -67,6 +67,7 @@ export function createEcosystemContexts(
     return {
       ...baseContext(owner),
       sandbox: seams.sandbox,
+      ...(deps.keepJobsOnClose ? { keepJobsOnClose: true } : {}),
       ...(grant.sessionTasks && sessionTasks.current ? { sessionTasks: sessionTasks.current } : {}),
       ...(grant.childControl && childControl ? { childControl } : {}),
       ...(grant.searchProvider && deps.searchProvider ? { searchProvider: deps.searchProvider } : {}),

@@ -8,6 +8,7 @@ import { observe, observedVersion, UNKNOWN_VERSION, versionOf } from '../guards/
 import { osWriteFailure } from '../guards/os-write-errors.js'
 import { crlf, usesCrlf } from '../line-endings.js'
 import { normalizeWorkspacePath } from '../paths.js'
+import { editEcho } from './edit-echo.js'
 import { editFailure, mismatchFeedback } from './edit-feedback.js'
 import { matchEdit } from './edit-match.js'
 import {
@@ -21,19 +22,20 @@ import {
 } from './hidden-paragraphs.js'
 import { withLspNote } from './lsp-note.js'
 import { isBinary, MAX_READ_BYTES } from './read.js'
-import { EditParams, parseEdits } from './schemas.js'
+import { EditModelParams, EditParams, parseEdits } from './schemas.js'
 
 // Keep the BOM in the decoded text so an unrelated edit preserves it on writeback.
 const dec = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const enc = new TextEncoder()
 
-export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, logicalChanges = false) {
+export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions) {
   return defineTool({
     name: 'edit',
-    description: logicalChanges
-      ? 'Replace unique text in the current file. Exact matches take priority, then whole lines with whitespace or common indentation differences. Use edits with oldText/newText, or old_string/new_string for a single replacement. Put several edits to one file in one call. Edits apply in sequence to the intermediate content: a later edit sees earlier replacements. Combine repeated changes to the same region where possible. Each oldText must identify one location; include enough surrounding lines to make it unique. Build large generated files incrementally: aim for at most 8 KiB of new content per call, preserve the rest of the file, and split larger additions across multiple calls.'
-      : 'Replace unique text in the current file. Exact matches take priority, then whole lines with whitespace or common indentation differences. Use edits with oldText/newText, or old_string/new_string for a single replacement. Each oldText must identify one location in the current file content - include surrounding lines when a short string would match more than once - and the edits are applied in the order given. Build large generated files incrementally: aim for at most 8 KiB of new content per call, preserve the rest of the file, and split larger additions across multiple calls.',
+    // A preset with `logical_changes` shows other text, chosen for each request from the session's preset.
+    description:
+      'Replace unique text in the current file. Exact matches take priority, then whole lines with whitespace or common indentation differences. Use edits with oldText/newText, or old_string/new_string for a single replacement. Each oldText must identify one location in the current file content - include surrounding lines when a short string would match more than once - and the edits are applied in the order given. Build large generated files incrementally: aim for at most 8 KiB of new content per call, preserve the rest of the file, and split larger additions across multiple calls.',
     parameters: EditParams,
+    modelParameters: EditModelParams,
     meta: {
       paths: [{ arg: 'path', access: 'write' }],
       isReadOnly: false,
@@ -237,11 +239,13 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, l
         if (exact?.failure) return exactFailure(ctx, exact, planned.length)
         const delta = text.split('\n').length - original.split('\n').length
         wrote.text = text
+        // A file that hides paragraphs was changed piece by piece, so `text` need not be what it shows now.
+        const echo = ctx.editEcho && !exact && text !== original ? editEcho(text, planned) : ''
         return {
           content: [
             {
               type: 'text',
-              text: `applied ${edits.length} edit(s) to ${args.path} (${delta >= 0 ? '+' : ''}${delta} lines)`,
+              text: `applied ${edits.length} edit(s) to ${args.path} (${delta >= 0 ? '+' : ''}${delta} lines)${echo}`,
             },
           ],
           details: { path: args.path, bytes: enc.encode(text).byteLength },

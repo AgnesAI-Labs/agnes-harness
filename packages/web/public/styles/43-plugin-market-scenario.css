@@ -34,18 +34,20 @@
     display: flex;
     align-items: center;
     gap: var(--s8);
-    font-size: 0.875rem;
+    font-size: var(--font-size-xs);
     font-weight: var(--font-weight-medium);
     line-height: 1.45;
     color: color-mix(in srgb, var(--market-scenario-tone) 62%, var(--agnes-text-primary));
   }
   .market-scenario-prompt {
-    font-size: 1.125rem;
-    font-weight: 560;
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-regular);
+    color: var(--agnes-text-secondary);
     line-height: 1.55;
     text-wrap: pretty;
   }
   .market-scenario-flow {
+    font-weight: var(--font-weight-regular);
     flex-wrap: wrap;
   }
   .market-scenario-flow span {

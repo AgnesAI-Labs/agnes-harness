@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { createExec, createPolicyOpenProcess } from '@agnes/host-infrastructure/adapters/exec'
 import { openLocalProcess } from '@agnes/host-infrastructure/adapters/process'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 describe.skipIf(process.platform === 'win32')('Host interactive processes', () => {
   it.each(existsSync('/bin/zsh') ? ['bash', 'zsh'] : ['bash'])(
@@ -159,4 +159,48 @@ describe.skipIf(process.platform === 'win32')('Host interactive processes', () =
       await handle.close()
     }
   }, 10_000)
+  // The Host lets go of a running tree: it is not stopped, `exited` says so, and its later writes
+  // to the pipes the Host closed do not kill it.
+  it('lets go of a running process tree without stopping it, and its later output does not kill it', async () => {
+    const handle = await openLocalProcess({
+      argv: ['/bin/sh', '-c', 'echo pid:$$; while :; do echo tick; sleep 0.1; done'],
+      cwd: tmpdir(),
+    })
+    let output = ''
+    handle.onOutput((chunk) => {
+      output += chunk.text
+    })
+    let pid = 0
+    try {
+      await expect.poll(() => /pid:(\d+)/.test(output), { timeout: 5_000 }).toBe(true)
+      pid = Number(/pid:(\d+)/.exec(output)?.[1])
+      await Promise.all([handle.release?.(), handle.release?.()])
+      expect(await handle.exited).toMatchObject({ code: null, released: true })
+      await handle.close()
+      await new Promise((r) => setTimeout(r, 1_500))
+      expect(() => process.kill(pid, 0)).not.toThrow()
+    } finally {
+      try {
+        if (pid) process.kill(pid, 'SIGKILL')
+      } catch {
+        /* Already gone. */
+      }
+      await handle.close()
+    }
+  }, 10_000)
+  it('keeps a process under Host control if its output drain cannot start', async () => {
+    const handle = await openLocalProcess({ argv: ['/bin/sleep', '10'], cwd: tmpdir() })
+    try {
+      vi.stubEnv('PATH', join(tmpdir(), 'missing-drain-tools'))
+      await expect(handle.release?.()).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      vi.unstubAllEnvs()
+      await handle.close()
+      const exit = await handle.exited
+      if (exit.released && handle.pid) process.kill(handle.pid, 'SIGKILL')
+    }
+    expect(await handle.exited).toMatchObject({ signal: 'SIGKILL' })
+    await handle.release?.()
+    await handle.close()
+  })
 })
