@@ -411,35 +411,50 @@ it('keeps backend origin, isolates controls and reports slow or capped output wi
   }
 })
 
-it('retains failed cleanup for explicit retry instead of discarding the owned handle', async () => {
-  const jobs = new ShellJobs(),
-    ctx = fakeToolContext({ sessionKey: 'cleanup-retry', cwd: resolve('/work/proj') })
-  let finish!: (exit: import('@agnes/extension-api').ProcessExit) => void
-  let failing = true
-  ctx.sandbox.openProcess = async () => ({
-    enforcement: { level: 'none', scope: [] },
-    exited: new Promise((resolve) => {
-      finish = resolve
-    }),
-    onOutput: () => () => {},
-    write: async () => {},
-    resize: async () => {},
-    signal: async () => {},
-    close: async () => {
-      if (failing) throw new Error('cleanup failed')
-    },
-  })
-  const job = await jobs.start('server', ctx.cwd, ctx)
-  finish({ code: 0, error: new Error('cleanup failed') })
-  expect((await jobs.wait(ctx, job.id, 10)).status).toBe('failed')
-  // It may still hold a process, so the job list keeps naming it as a job in use.
-  expect(jobs.listFacts(ctx)).toMatchObject([{ alive: true, view: { status: 'failed' } }])
-  await expect(jobs.closeSession(ctx.session.key)).rejects.toThrow('job shutdown failed')
-  expect(jobs.list(ctx)).toHaveLength(1)
-  failing = false
-  await jobs.closeSession(ctx.session.key)
-  expect(jobs.list(ctx)).toEqual([])
-})
+it.each(['before shutdown', 'during shutdown', 'during job_kill', 'during idle cleanup'])(
+  'retains failed cleanup when a process exits %s',
+  async (timing) => {
+    const jobs = new ShellJobs(),
+      ctx = fakeToolContext({ sessionKey: 'cleanup-retry', cwd: resolve('/work/proj') })
+    let finish!: (exit: import('@agnes/extension-api').ProcessExit) => void
+    let failing = true
+    const failExit = () => finish({ code: 0, error: new Error('cleanup failed') })
+    ctx.sandbox.openProcess = async () => ({
+      enforcement: { level: 'none', scope: [] },
+      exited: new Promise((resolve) => {
+        finish = resolve
+      }),
+      onOutput: () => () => {},
+      write: async () => {},
+      resize: async () => {},
+      signal: async () => {},
+      close: async () => {
+        if (failing && timing !== 'before shutdown') failExit()
+        if (failing) throw new Error('cleanup failed')
+      },
+    })
+    const job =
+      timing === 'during idle cleanup'
+        ? await jobs.openTerminal(ctx, 'bash', ctx.cwd, undefined, false)
+        : await jobs.start('server', ctx.cwd, ctx)
+    if (timing === 'before shutdown') {
+      failExit()
+      expect((await jobs.wait(ctx, job.id, 10)).status).toBe('failed')
+      // It may still hold a process, so the job list keeps naming it as a job in use.
+      expect(jobs.listFacts(ctx)).toMatchObject([{ alive: true, view: { status: 'failed' } }])
+    }
+    if (timing === 'during idle cleanup') await jobs.closeIdle(Date.now() + SHELL_IDLE_MS + 1000)
+    else if (timing === 'during job_kill')
+      await expect(jobs.kill(ctx, job.id)).rejects.toThrow('cleanup failed')
+    else await expect(jobs.closeSession(ctx.session.key)).rejects.toThrow('job shutdown failed')
+    expect(jobs.listFacts(ctx)).toMatchObject([{ alive: true, view: { status: 'failed', code: -1 } }])
+    expect(jobs.completions(ctx)).toMatchObject([{ id: job.id, status: 'failed', code: -1 }])
+    failing = false
+    await jobs.closeSession(ctx.session.key)
+    expect(jobs.list(ctx)).toEqual([])
+    await jobs.dispose()
+  },
+)
 
 it('runs a human one-shot command with output, exit codes, a timeout kill and no model-context completion', async () => {
   vi.useFakeTimers()

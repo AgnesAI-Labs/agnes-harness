@@ -131,7 +131,8 @@ export class ShellJobs {
         if (view.code !== null) return
         view.code = code ?? -1
         job.endedAt = Date.now()
-        if (view.status !== 'killed') view.status = code === 0 ? 'completed' : 'failed'
+        if (job.cleanupPending) view.status = 'failed'
+        else if (view.status !== 'killed') view.status = code === 0 ? 'completed' : 'failed'
         if (!quiet) {
           const queue = this.notifications.get(owner(ctx)) ?? []
           queue.push({ ...view, stdout: '', stderr: '' })
@@ -180,17 +181,10 @@ export class ShellJobs {
       this.sweeper = undefined
     }
     await Promise.all(
-      idle.map(async (job) => {
-        job.view.status = 'killed'
+      idle.map((job) => {
         if (job.view.kind === 'shell-session')
           job.view.shellStateResetReason = 'interpreter idle limit reached'
-        try {
-          await job.stop()
-          job.cleanupPending = false
-          job.finish(-1)
-        } catch {
-          job.view.status = 'running'
-        }
+        return stopJob(job).catch(() => undefined)
       }),
     )
   }
@@ -733,18 +727,7 @@ export class ShellJobs {
         if (reclaimed && !job.childTerminal && isCurrent()) this.directChildren.get(owner(ctx))?.delete(id)
         return view
       }
-      const { status, code } = job.view
-      job.view.code = null
-      job.view.status = 'killed'
-      try {
-        await job.stop()
-        job.cleanupPending = false
-        job.finish(-1)
-      } catch (error) {
-        job.view.status = status
-        job.view.code = code
-        throw error
-      }
+      await stopJob(job)
     }
     return copy(job)
   }

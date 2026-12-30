@@ -2,13 +2,16 @@ import type { Job } from './job-record.js'
 
 /** Stop a running or cleanup-pending job, restoring status if stopping rejects. */
 export async function stopJob(job: Job): Promise<void> {
+  const status = job.view.status
   job.view.status = 'killed'
   try {
     await job.stop()
     job.cleanupPending = false
     job.finish(-1)
   } catch (error) {
-    job.view.status = 'running'
+    // The process may have exited before this cleanup attempt or while stop was pending.
+    job.view.status = status === 'running' && job.view.code !== null ? 'failed' : status
+    job.cleanupPending = true
     throw error
   }
 }
