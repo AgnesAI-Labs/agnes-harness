@@ -96,19 +96,23 @@ test('plugin tabs align while both catalogs keep sticky controls and the light r
       await expect
         .poll(async () => {
           await scrollTo(offset)
-          const strip = await tabs.locator('.agh-scroll-tabs-viewport').first().boundingBox()
-          const target = tab === 'market' && strip ? strip.y + strip.height : top
-          return ((await toolbar.boundingBox())?.y ?? -1) - target
+          return ((await toolbar.boundingBox())?.y ?? -1) - top
         })
         .toBeCloseTo(0, 0)
       await expect.poll(() => scrollport.evaluate((element) => element.scrollTop)).toBe(offset)
       expect((await tablist.boundingBox())?.y).toBeLessThan(top + 8)
     }
     await expect(catalog.getByTestId('plugin-filter')).toBeInViewport()
+    await expect(toolbar).toHaveCSS('position', 'sticky')
+    const field = toolbar.getByRole('searchbox')
+    await expect(field).toHaveCSS('width', '36px')
+    await field.focus()
+    await expect(catalog.getByTestId('plugin-filter')).toBeHidden()
+    await expect.poll(async () => (await field.boundingBox())?.width ?? 0).toBeGreaterThan(200)
+    await field.blur()
+    await expect(catalog.getByTestId('plugin-filter')).toBeVisible()
     if (tab === 'market') {
-      await expect(toolbar).toHaveCSS('position', 'sticky')
-      await expect(toolbar).toHaveCSS('background-color', 'rgb(250, 250, 250)')
-      continue
+      await expect(toolbar.getByTestId('market-refresh')).toBeInViewport()
     }
     expect(await tabs.evaluate((element) => getComputedStyle(element, '::after').backgroundColor)).toBe(
       'rgb(250, 250, 250)',

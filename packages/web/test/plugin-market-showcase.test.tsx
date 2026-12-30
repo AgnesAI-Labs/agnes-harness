@@ -12,7 +12,7 @@ it.each([false, true])(
     const root = createRoot(host)
     const id = '@fixture/report'
     const props = { name: 'Report', t: (key: string) => key, detail }
-    const render = async (source: string, hash?: string) => {
+    const render = async (source: string, hash?: string, attempt = 0) => {
       const example = {
         id,
         icon: 'file-text' as const,
@@ -22,7 +22,9 @@ it.each([false, true])(
       }
       await act(async () =>
         root.render(
-          <MarketShowcases.Provider value={new Map(hash ? [[`community:${id}`, example]] : [])}>
+          <MarketShowcases.Provider
+            value={{ byId: new Map(hash ? [[`community:${id}`, example]] : []), attempt }}
+          >
             <MarketScreenshot {...props} id={`${source}:${id}`} />
           </MarketShowcases.Provider>,
         ),
@@ -42,7 +44,17 @@ it.each([false, true])(
       })
       expect(host.querySelector('.market-scenario-prompt')?.textContent).toMatch(/整理报告|Prepare a report/)
       expect(!!host.querySelector('.market-usage button')).toBe(detail)
-      await render('community', 'b')
+      await render('community', 'a')
+      expect(host.querySelector('img')).toBeNull()
+      await render('community', 'a', 1)
+      const retry = host.querySelector('img')
+      expect(retry?.src).toBe(image.src)
+      await render('community', 'a', 2)
+      expect(host.querySelector('img')).toBe(retry)
+      await act(async () => {
+        retry?.dispatchEvent(new Event('error'))
+      })
+      await render('community', 'b', 2)
       expect(host.querySelector('img')?.src).toContain('b'.repeat(64))
       await render('community')
       expect(host.childElementCount).toBe(0)
