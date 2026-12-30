@@ -86,7 +86,12 @@ extension Desktop {
     _ request: PointerRequest, observation: PixelObservation, bounds: CGRect,
     acceptance: PrivateAcceptance, postAllowed: Bool
   ) throws -> (handles: [PreparedPIDEvent], steps: [PixelStep]) {
-    guard let source = CGEventSource(stateID: .privateState) else { throw Refusal.unavailable }
+    // Share the session's mouse event state for clicks, as native clients
+    // expect. Delivery still uses only the stamped window and owner PID.
+    let sourceID: CGEventSourceStateID
+    if case .click = request.operation { sourceID = .combinedSessionState }
+    else { sourceID = .privateState }
+    guard let source = CGEventSource(stateID: sourceID) else { throw Refusal.unavailable }
     let startEndpoint = request.start
     let pixel = request.space == .pixel
     func point(_ endpoint: PointerRequest.Endpoint) throws -> CGPoint {
@@ -96,11 +101,12 @@ extension Desktop {
       guard observation.bounds.contains(value) else { throw Refusal.forbidden }
       return value
     }
-    func moveInput(_ point: CGPoint, group: Int64, button: PointerRequest.Button) throws
+    func moveInput(_ point: CGPoint, group: Int64, button: PointerRequest.Button,
+      flags: CGEventFlags = []) throws
       -> (CGEvent, WindowPointerEvent)
     {
       let event = try pixelMouseEvent(source, type: .mouseMoved, point: point,
-        button: button, flags: [], clicks: 0)
+        button: .left, flags: flags, clicks: 0)
       return (event, WindowPointerEvent(event, group: group, number: button == .left ? 2 : nil))
     }
     let group = Int64(bitPattern: DispatchTime.now().uptimeNanoseconds)
@@ -135,7 +141,7 @@ extension Desktop {
           throw Refusal.forbidden
         }
       }
-      let (move, input) = try moveInput(start, group: group, button: press.button)
+      let (move, input) = try moveInput(start, group: group, button: press.button, flags: press.flags)
       append(move, input, .move(start))
       for index in 1...press.count {
         let down = try pixelMouseEvent(source, type: press.button.down, point: start,
@@ -265,14 +271,14 @@ extension Desktop {
           guard observation.expires > .now else { throw Refusal.stale }
         }
         try validate()
-        // Start the gesture on the verified window before dispatch. The real
-        // system pointer already provides feedback for tooltip dwell.
-        if !system, let slot = VisualCoordinator.shared.slot(
-          access, lease: lease, epoch: call.epoch, actionID: call.operation)
-        {
+        func presentGesture() {
+          guard !system, let slot = VisualCoordinator.shared.slot(
+            access, lease: lease, epoch: call.epoch, actionID: call.operation) else { return }
           VisualCoordinator.shared.present(slot, window: layer.id, pid: observation.pid,
             at: preflight.startPoint, gesture: preflight.gesture, activity: activity)
         }
+        // Don't order a feedback overlay over a remote window before its click.
+        if call.kind != .click { presentGesture() }
         var pressed: (up: Int, button: PointerRequest.Button)?
         defer {
           if let pressed, handles.indices.contains(pressed.up) {
@@ -303,7 +309,8 @@ extension Desktop {
             guard handles[index].post(postAllowed: CGPreflightPostEventAccess()) else {
               throw Refusal.unavailable
             }
-            Thread.sleep(forTimeInterval: 0.012)
+            let leftClick = call.kind == .click && preflight.request.press?.button == .left
+            Thread.sleep(forTimeInterval: leftClick ? 0.015 : 0.012)
           case .wheel:
             guard handles[index].post(postAllowed: CGPreflightPostEventAccess()) else {
               throw Refusal.unavailable
@@ -327,6 +334,7 @@ extension Desktop {
               throw Refusal.unavailable
             }
             pressed = nil
+            if call.kind == .click && count == 1 { presentGesture() }
             if count < preflight.request.press?.count ?? 1 {
               Thread.sleep(forTimeInterval: Double(PointerRequest.Press.clickGap) / 1000)
             }

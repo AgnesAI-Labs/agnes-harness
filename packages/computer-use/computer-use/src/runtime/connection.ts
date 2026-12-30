@@ -140,7 +140,7 @@ export async function connectDesktop(
       const status = device.inspect()
       return ready(status) && status.permissions.screenRecording === true
     }
-    const vision = createVision(approval, current, pixelsReadable, revision)
+    const vision = createVision(approval, current, pixelsReadable, revision, target.platform)
     const parked = new AbortController()
     let parking: ReturnType<typeof parkSession> | undefined
     let inputAttempted = false

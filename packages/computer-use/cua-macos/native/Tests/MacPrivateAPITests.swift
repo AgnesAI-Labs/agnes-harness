@@ -120,6 +120,19 @@ final class MacPrivateAPITests: XCTestCase {
   }
 
   func testProcessEventsRequireFreshPermissionAndCannotBeRetried() throws {
+    let app = try XCTUnwrap(PrivateAcceptance.applicationInput(host: host))
+    let pair = [Input(Event(.keyDown)), Input(Event(.keyUp))]
+    let legacy = all.subtracting([.postPID])
+    XCTAssertTrue(router(legacy).availability.usePublicApplicationInput)
+    XCTAssertFalse(router(legacy, disabled: [.publicPID]).availability.usePublicApplicationInput)
+    XCTAssertFalse(router(all, disabled: [.privatePID]).availability.usePublicApplicationInput)
+    XCTAssertNil(router(all).prepare(pair, pid: 42, accepted: app, postAllowed: false))
+    XCTAssertNil(router(all, disabled: [.privatePID]).prepare(pair, pid: 42,
+      accepted: app, postAllowed: true))
+    XCTAssertNil(router(all).prepare([Input(Event(.mouseMoved))], pid: 42, window: window,
+      accepted: app, postAllowed: true))
+    let preparedPair = try XCTUnwrap(router(all).prepare(pair, pid: 42, accepted: app, postAllowed: true))
+    XCTAssertEqual(preparedPair.map(\.delivery), [.skyLight, .skyLight])
     let events = [Input(Event(.flagsChanged)), Input(Event(.keyDown)), Input(Event(.keyUp))]
     for (symbols, route) in transports {
       copies.removeAll()

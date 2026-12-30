@@ -184,12 +184,14 @@ AGH_CUA_MACOS_ACTIONS=1 mise exec -- node tools/toolchain/run.mjs --filter @agne
 
 Desktop 窗口验收从 `listWindows` 返回的 `target` 开始。计划的 `effects` 限定获准动作，实际变化以 Helper 核验后的 `receipt.window` 为准。该字段的 `target` 标识原窗口，无窗重开时标识原实例。恢复后的接收窗由 `receiverFocused` 单列。
 
-- 窗口已在当前空间显示或目标已聚焦时，对应动作重验后返回 `already_satisfied`、`not_sent` 和 `not_attempted`。原引用保留，`actualEffects` 为空。
+- `onCurrentSpace: false` 表示窗口在其他桌面。后台操作无需先调用 `show` 或 `activate`。即使 `getState` 的元素树为空，视觉模式也可以用同一窗口的新截图核对控件，按图中坐标定向点击。核对目标窗口内的输入焦点后，使用应用级 `typeText` 或 `pressKey` 并重新观察结果。按键投递给应用当前的焦点，无法确认接收方时停止。不要自动转为系统输入。后台点击使用当前会话的事件源，事件仍然只投递给已核对的目标进程和窗口。左键点击先移动到目标点，等待 15 毫秒后再按下。
+- 如果 `show` 核实窗口已在其桌面显示，界面显示“已满足”，不切换桌面或发送恢复指令。
+- 对后台应用已最小化的窗口，辅助功能和窗口服务确认同一窗口后，`show` 可以在其所在桌面恢复一次。验证时检查前台应用、当前桌面和原窗口的显示状态。无法安全恢复时返回 `BACKGROUND_RESTORE_UNAVAILABLE`，先刷新列表并核对原窗口。如果仍能核实目标，可以在原授权内继续定向操作。
 - `getApp` 仍请求后台启动。仅在策略允许且用户明确批准本次前台影响时，允许经核验的新进程自行前置。该审批不能用于另开实例。
 - `show` 默认使用 L3。指定窗口的恢复不会改为重开。仅在空窗口重开的 L2 审批明确包含前台影响时，才接受同一目标进程自行前置并返回 `foregroundChanged: true`。后台应用经核实无窗口时，仅传应用句柄可申请单次重开，可能创建新内容。首次使用时 macOS 可能另行请求对该应用的自动化权限。拒绝或失去目标时停止。操作后重新列窗获取新引用。
 - `activate` 使用 L2。Helper 在原租约中重新列窗，多窗时核对焦点、窗口成员和模态状态。激活不创建窗口，也不代表输入框已聚焦。
 - `focusChanged` 比较操作前后的前台应用，同一目标应用内提升窗口时比较 AX 焦点窗口。不会读取其他应用的 AX 内容。`onCurrentSpace` 表示已核实目标位于当前空间。证据不足时相应字段为 `unknown`。
-- 恢复或激活一经尝试，重新调用 `listWindows` 并获取新观察。未确认时只读核验，不重发。测试人工最小化时先用当前窗口请求 `handoff(user_action)`，继续核查后以新请求重新列窗。
+- 恢复或激活后，读取之前公开的窗口编号时，宿主可重新列窗核对同一编号。未找到原窗口时返回 `STALE_TARGET`，不会按标题或位置选择替代窗口。输入前重新获取控件或截图。未确认时只读核验，不重发。测试人工最小化时先用当前窗口请求 `handoff(user_action)`，继续核查后以新请求重新列窗。
 
 部分 AppKit 窗口在最小化期间会显示为 `AXDialog`。仅当同一连接已验证该标准窗口，进程、窗口对象、标题、边界均未变，且明确为非模态、无附属表单时，才允许按最小化窗口处理。首次发现即为对话框时，请手动恢复后再列出窗口。恢复动画期间仅重读状态，不重复发送恢复指令。
 
@@ -197,6 +199,12 @@ Desktop 窗口验收从 `listWindows` 返回的 `target` 开始。计划的 `eff
 
 ```sh
 AGH_CUA_WINDOW_LAB=1 mise exec -- node tools/toolchain/run.mjs exec swift test --package-path packages/computer-use/cua-macos/native --filter WindowDiscoveryTests.testAppKitWindowRestoresOnceAfterMinimization
+```
+
+跨桌面输入测试需要主屏有两个普通桌面，且测试进程具有辅助功能与屏幕录制权限。测试将一个临时窗口放到另一个桌面，让另一个临时应用处于前台。通过原生截图、点击、中文输入和退格操作验证输入焦点、相邻字段、前台应用和当前桌面。仅在空闲的图形会话中运行。
+
+```sh
+AGH_CUA_WINDOW_LAB=1 AGH_CUA_SPACE_LAB=1 mise exec -- node tools/toolchain/run.mjs exec swift test --package-path packages/computer-use/cua-macos/native --filter WindowDiscoveryTests.testDirectedInputOnAnotherSpace
 ```
 
 双窗编辑专项在临时 AppKit 进程中创建两个窗口，每个窗口有同名的标题和正文控件。测试覆盖错窗、焦点变更、填入空框、重新观察后定位光标并插入、用户改字和另一窗草稿保护。它直接调用原生观察、准备和执行路径，不经过模型、Desktop 授权卡或签名 IPC。请仅在测试进程已有辅助功能与屏幕录制权限的空闲图形会话中运行。权限不足时跳过。
@@ -414,7 +422,7 @@ Host 用例使用模拟设备。Swift 的 SubmissionActivityTests 在进程内�
 - 普通 Desktop `screenshot` 根据窗口 ID 和 PID 选择单窗，枚举一次 ScreenCaptureKit 内容。编码后复核进程、窗口、标题策略、尺寸和权限。PNG 最长边 1456 像素，超过 2 MiB 才逐级缩小。模型交付仍受独立的尺寸和字节预算限制。像素坐标使用最终图片。历史缩略图仍限制为 128 KiB。像素等待按普通截图的编码上限计算本地摘要，避免相同画面因缩放而失配。
 - 仅普通大截图使用分片回复。Base64 超过 176 KiB 时，Helper 按 160 KiB 发送 `payload.result = { screenshotPart, index }`，从 0 开始，最后一帧保留普通结果结构，`data` 为非空剩余部分。各帧复用请求 ID 与 RPC 序号，各自使用独立递增的认证通道序号。单帧上限仍为 256 KiB。Host 仅为待处理的 macOS 截图组装连续分片，超限或乱序会断开连接。
 - 「电脑控制 → 偏好设置 → 允许请求使用系统鼠标和键盘」默认关闭。开启后，已授权前台应用的 `mouseMove`（截图坐标）与 `pressKey` 可显式传 `useSystemInput: true`。系统鼠标需检查窗口可见性和用户活动。后台路径不会自动升级。按应用授权时，激活和已启用的系统输入无需逐次审批；按步骤模式仍逐次审核。切换开关断开控制连接。
-- 临时图片仍按 Core 的 10 秒上限处理。传输层一次性消费图片后立即清空字节，推理未结束时仅延长交付回执的等待时间，仍核对会话、模型路由、窗口和授权。仅在模型实际收到图片后，Host 才保留从截图调用开始最多 30 秒的坐标引用。读取 AX 树不续期；只读列举仍能核对原窗口 ID 和相同位置、尺寸时保留原有期限。目标丢失、降级为元数据、写入、撤销权限或切换截图窗口后需重新截图。失效时返回 `STALE_SNAPSHOT`。激活后截图仍可按窗口读取 AX 树。系统悬停使用当前会话的鼠标事件，在派发前核对前台进程和落点窗口，派发成功不保证原生提示框已经显示。
+- 临时图片仍按 Core 的 10 秒上限处理。传输层一次性消费图片后立即清空字节，推理未结束时仅延长交付回执的等待时间，仍核对会话、模型路由、窗口和授权。macOS 单次截图审核和坐标引用的总时限为 90 秒。模型消费图片并完成推理后，Host 最多再允许 30 秒的坐标操作，仍受总时限约束。读取 AX 树和重复回执不续期。只读列举仍能核对原窗口 ID 和相同位置、尺寸时保留原有期限。目标丢失、降级为元数据、写入、撤销权限或切换截图窗口后需重新截图。失效时返回 `STALE_SNAPSHOT`。激活后截图仍可按窗口读取 AX 树。系统悬停使用当前会话的鼠标事件，在派发前核对前台进程和落点窗口，派发成功不保证原生提示框已经显示。
 - 原尺寸和缩放的窗口截图均在 Helper 中转换为 sRGB 再编码，避免携带显示器的压缩 ICC 配置。Host 报告 `IMAGE_VALIDATION_FAILED` 表示图片未通过尺寸、格式或安全校验，`IMAGE_DELIVERY_FAILED` 表示无法提交给临时图像通道。两种失败均不授予截图坐标操作权限。
 - 启动 Host 前可设置 `AGH_CUA_SCREENSHOT_TIMEOUT_MS`（5000–8000，默认 8000），RPC 另留 2 秒传输。超时返回 `TIMEOUT`，系统回调尚未退出时返回 `RESOURCE_BUSY`，不自动重拍。枚举、取图、编码失败分别返回 `CAPTURE_ENUMERATION_FAILED`、`CAPTURE_FAILED`、`ENCODE_FAILED`。在 macOS 统一日志筛选子系统 `ai.agnes.computer-use`、类别 `screenshot`，开启调试级别查看分阶段耗时。系统错误只记录域和数值代码。
 - 同一设备的会话共享滚动小时采集预算，Host 默认 120 次，长任务可在启动 Host 前设置 `AGH_CUA_HOURLY_CAPTURES`（0–1200，0 禁用采集）。Helper 另有每小时 1200 次硬上限。提高总量不会提高后台等待和历史写入上限。重连不重置 Host 计数，已扣费的失败尝试不返还，额度耗尽返回 `CAPTURE_LIMIT`。

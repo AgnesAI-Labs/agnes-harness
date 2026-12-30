@@ -1745,6 +1745,7 @@ it.each(['en', 'zh-CN'] as const)('uses dispatch evidence for busy actions in %s
     ['unknown', 'PARTIAL', zh ? '部分操作已发出' : 'Only part of the action was sent'],
     ['sent', 'READBACK_FAILED', zh ? '回读失败' : 'Readback failed'],
     ['unknown', 'CLEANUP_FAILED', zh ? '输入状态待确认' : 'input state'],
+    ['not_sent', 'BACKGROUND_RESTORE_UNAVAILABLE', zh ? '无法在后台恢复窗口' : 'restore the window'],
     ['failed', 'WINDOW_NOT_EXPOSED', zh ? '窗口控件' : 'window controls'],
     ['unknown', 'VERIFY_REQUIRED', zh ? '上次操作结果未确认' : 'Previous outcome unconfirmed'],
     ['not_sent', 'INPUT_ISOLATED', zh ? '松开按键' : 'check again'],

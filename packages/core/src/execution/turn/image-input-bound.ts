@@ -1,6 +1,7 @@
 import { withTimeout } from '@agnes/core-effects/effects/wrap'
 import type { RequestHeader as RequestHeaderData, RequestBody as WireBody } from '@agnes/protocol'
 import { inputBound } from '../../request/model-limits.js'
+import { onlyFrameImages } from '../../request/to-provider.js'
 import {
   attemptProviderCount,
   calibrationFingerprint,
@@ -51,6 +52,17 @@ export function wireImageCount(wire: WireBody): number {
   return count
 }
 
+// These transport options change serialization, but cannot add a prompt or
+// template. Only the adapter can bound the rendered request including them.
+const frameOptions = new Set([
+  'supportsStore',
+  'maxTokensField',
+  'requiresReasoningContentOnAssistantMessages',
+  'thinkingFormat',
+  'supportsStrictMode',
+  'supportsMidConvoSystemMessages',
+])
+
 export async function fallbackImageInputTokens(
   s: SessionImpl,
   wire: WireBody,
@@ -63,13 +75,17 @@ export async function fallbackImageInputTokens(
   if (!fallback) return null
   const priced = typeof s.d.provider.catalogPricing === 'function'
   const record = s.d.provider.models().find((r) => r.route === wire.route && r.id === wire.model)
+  const compat = Object.keys(record?.compat ?? {})
+  const mapped =
+    compat.length > 0 ||
+    Object.keys(record?.thinkingLevelMap ?? {}).length > 0 ||
+    (wire.sampling?.thinking !== undefined && wire.sampling.thinking !== 'off')
   if (
     (priced && !record) ||
     wire.contractId !== null ||
     record?.contract_id != null ||
-    Object.keys(record?.compat ?? {}).length > 0 ||
-    Object.keys(record?.thinkingLevelMap ?? {}).length > 0 ||
-    (wire.sampling?.thinking !== undefined && wire.sampling.thinking !== 'off') ||
+    (mapped &&
+      (!record || !onlyFrameImages(wire, imageCount) || !compat.every((key) => frameOptions.has(key)))) ||
     Object.entries(record?.samplingParams ?? {}).some(
       ([key, value]) =>
         !Number.isFinite(value) ||
@@ -77,6 +93,10 @@ export async function fallbackImageInputTokens(
     )
   )
     return null
+  // A reasoning route cannot use the raw wire alone. Require a finite
+  // adapter envelope as well as the Host's verified placeholder measurement.
+  const rendered = mapped ? s.d.provider.localBounds?.(wire)?.requestBytes : 1
+  if (rendered === undefined || !Number.isSafeInteger(rendered) || rendered <= 0) return null
   try {
     const bound = await withTimeout(
       Promise.resolve(fallback({ wire, ...(media ? { media } : {}), imageCount, signal })),
@@ -89,7 +109,7 @@ export async function fallbackImageInputTokens(
       Number.isSafeInteger(bound.imageCount) &&
       Number.isSafeInteger(bound.tokens) &&
       bound.tokens > 0
-      ? bound.tokens
+      ? Math.max(bound.tokens, rendered)
       : null
   } catch (error) {
     await s.diag('budget-recount', {

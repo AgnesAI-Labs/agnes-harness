@@ -1,7 +1,7 @@
 import AppKit
 import MacPrivateAPI
 
-// A background restore could not establish a safe local landing without
+// A background restore could not establish a safe landing without
 // taking focus or switching Spaces. This is a trusted pre-dispatch refusal.
 struct BackgroundRestoreUnavailable: Error {}
 
@@ -202,25 +202,13 @@ extension Desktop {
             call, target: target, identity: identity, lease: lease, deadline: deadline,
             admission: admission, check: check)
         }
-        if let identity = windows[target], windows.count == 1,
-          minimizedTargets.contains(target),
-          let id = identity.catalogID ?? identity.screenID ?? identity.window.binding.number,
-          WindowSpace.read(id).current == false
-        {
-          throw BackgroundRestoreUnavailable()
-        }
       } else if windows.isEmpty, !windowStore.catalog.isEmpty {
         return try showMetadataApplication(
           call, lease: lease, deadline: deadline, admission: admission, check: check)
       } else if windows.count == 1, let (target, identity) = windows.first {
-        if minimizedTargets.contains(target) {
-          if let id = identity.catalogID ?? identity.screenID ?? identity.window.binding.number,
-            WindowSpace.read(id).current == false
-          {
-            throw BackgroundRestoreUnavailable()
-          }
-        } else if identity.screenID == nil
-          || identity.placement?.state == "unknown" || identity.placement?.state == "hidden"
+        if !minimizedTargets.contains(target),
+          identity.screenID == nil || identity.placement?.state == "unknown"
+            || identity.placement?.state == "hidden"
         {
           return try showOffscreenAXWindow(
             call, target: target, identity: identity, lease: lease, deadline: deadline,
@@ -275,9 +263,14 @@ extension Desktop {
         else { throw Refusal.stale }
       }
       if let rebound = attempt?.feedback {
-        guard let id = rebound.screenID, expectedID == nil || expectedID == id,
-          WindowSpace.read(id).displayed(onScreen: true, stageManager: WindowSpace.stageManager)
-        else { throw Refusal.unconfirmed }
+        if attempt?.onCurrentSpace == false {
+          guard let id = expectedID, rebound.catalogID == id else { throw Refusal.unconfirmed }
+          _ = try rebound.verifyOtherSpace()
+        } else {
+          guard let id = rebound.screenID, expectedID == nil || expectedID == id,
+            WindowSpace.read(id).displayed(onScreen: true, stageManager: WindowSpace.stageManager)
+          else { throw Refusal.unconfirmed }
+        }
         try initial.check(current, restored: rebound.window.ax)
       }
       if let initialActivity, attempt != nil {
@@ -543,29 +536,8 @@ extension Desktop {
     let prior = windowStore.metadataTargets
     guard !prior.isEmpty else { throw BackgroundRestoreUnavailable() }
     let liveRows = try WindowLayer.catalog(pid: process.pid)
-    for (_, layer) in prior {
-      guard let current = liveRows.first(where: { $0.0.id == layer.id })?.0,
-        current.pid == process.pid, current.layer == layer.layer,
-        current.bounds == layer.bounds, current.alpha == layer.alpha
-      else { throw Refusal.stale }
-    }
-    let previousIDs = Set(prior.map { $0.layer.id })
-    let previousBounds = prior.map { $0.layer.bounds }
-    func visibleDocument() throws -> CGWindowID? {
-      let rows = try WindowLayer.catalog(pid: process.pid)
-      for (layer, title) in rows {
-        guard layer.pid == process.pid, layer.layer == 0, layer.alpha == 1,
-          layer.onScreen, layer.id != kCGNullWindowID,
-          !PixelControl.sensitive(title),
-          previousIDs.contains(layer.id) || previousBounds.contains(layer.bounds)
-        else { continue }
-        guard WindowSpace.read(layer.id).current == true else { continue }
-        return layer.id
-      }
-      return nil
-    }
-    // An already visible, current-Space document needs no event.
-    if let visible = try visibleDocument() {
+    if !app.isHidden, let visible = windowStore.displayedDocument(liveRows, pid: process.pid,
+      space: WindowSpace.read) {
       try check()
       lightWindow(call, lease: lease, window: visible)
       return [
@@ -573,22 +545,26 @@ extension Desktop {
         "foregroundChanged": false,
       ] as Object
     }
-    // A document ordered in on another Space is already visible there.
-    if !app.isHidden, let other = liveRows.first(where: { layer, title in
-      layer.pid == process.pid && layer.layer == 0 && layer.alpha == 1
-        && !PixelControl.sensitive(title)
-        && (previousIDs.contains(layer.id) || previousBounds.contains(layer.bounds))
-        && {
-          let space = WindowSpace.read(layer.id)
-          return space.current == false && space.orderedIn == true
-        }()
-    })?.0.id {
-      try check()
-      lightWindow(call, lease: lease, window: other)
-      return [
-        "dispatched": false, "windowId": String(other),
-        "foregroundChanged": false,
-      ] as Object
+    // An app-wide write still requires the complete original inventory.
+    for (_, layer) in prior {
+      guard let current = liveRows.first(where: { $0.0.id == layer.id })?.0,
+        current.pid == process.pid, current.layer == layer.layer,
+        current.bounds == layer.bounds, current.alpha == layer.alpha
+      else { throw Refusal.stale }
+    }
+    let previousIDs = Set(prior.map { $0.layer.id })
+    func visibleDocument() throws -> CGWindowID? {
+      let rows = try WindowLayer.catalog(pid: process.pid)
+      for (layer, title) in rows {
+        guard layer.pid == process.pid, layer.layer == 0, layer.alpha == 1,
+          layer.onScreen, layer.id != kCGNullWindowID,
+          !PixelControl.sensitive(title),
+          previousIDs.contains(layer.id)
+        else { continue }
+        guard WindowSpace.read(layer.id).current == true else { continue }
+        return layer.id
+      }
+      return nil
     }
     guard prior.contains(where: { _, layer in
       layer.pid == process.pid && layer.layer == 0

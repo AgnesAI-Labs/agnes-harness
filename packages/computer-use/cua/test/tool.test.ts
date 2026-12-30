@@ -30,6 +30,9 @@ it.each(['text', 'vision'] as const)('leaves method choice to the model in the %
   expect(guide).toContain('coverage.limits')
   if (view === 'text') expect(guide).not.toMatch(/screenshot|pixel|image|frame/i)
   else {
+    expect(guide).toMatch(/another Space[^.]*screenshot[^.]*click/i)
+    expect(guide).toMatch(/without show or activate/i)
+    expect(guide).toMatch(/verify [^.]*focus[^.]*app-scoped/i)
     expect(guide).toMatch(/screenshot\. Use its call ID as wait\.after/)
     expect(guide).toContain('only for the next inference')
     expect(

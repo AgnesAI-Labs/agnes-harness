@@ -160,6 +160,16 @@ export function computerAction(s: SessionImpl, call: PlannedCall, id: ActionRevi
       if (action === 'getApp' && record(result) && result.running === true)
         return phase('settled', { outcome: 'confirmed' })
       // The method result attests dispatch, not acceptance by another party.
+      if (
+        action === 'show' &&
+        record(result) &&
+        result.dispatched === false &&
+        result.foregroundChanged === false &&
+        typeof result.windowId === 'string' &&
+        result.windowId.length > 0 &&
+        current()
+      )
+        return phase('settled', { outcome: 'already_satisfied' })
       const dispatched = record(result) ? result.dispatched : undefined
       return phase('settled', {
         outcome: dispatched === true ? 'sent' : dispatched === false ? 'not_sent' : 'unknown',

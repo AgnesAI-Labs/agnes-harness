@@ -102,7 +102,7 @@ enum WindowRecovery: String {
       else { throw Refusal.forbidden }
       try selected.check()
       try selected.checkPeers(root, activating: true)
-      try selected.checkShowSpace()
+      _ = try selected.checkShowSpace()
       try WindowLayer.checkSingle(WindowLayer.current(includingOffscreenFor: owner.pid),
         pid: owner.pid, bounds: selected.rect, id: selected.catalogID)
     }

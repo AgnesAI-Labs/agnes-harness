@@ -3287,6 +3287,7 @@
             "APP_ACCESS_REVOKED",
             "AMBIGUOUS_APP",
             "WINDOW_NOT_EXPOSED",
+            "BACKGROUND_RESTORE_UNAVAILABLE",
             "NOT_RUNNING",
             "STALE_TARGET",
             "CONTROL_LOST",

@@ -418,10 +418,13 @@ final class WindowDiscoveryTests: XCTestCase {
         XCTFail("show cannot dispatch a focus or layout command")
       }) { XCTAssertEqual($0 as? Refusal, .forbidden) }
     }
-    for fault in ["satisfied", "changed", "yield", "takeover", "notSent", "pending", "sent", "verified"] {
+    for fault in ["satisfied", "changed", "yield", "takeover", "notSent", "pending", "sent", "verified",
+                  "remote", "wrongSpace", "focusChanged"] {
       let fence = SessionFence(activity: { 0 })
       try fence.open("lab", 1)
-      let mechanism: WindowOperation = fault == "satisfied" || fault == "changed" ? .satisfied : .restore
+      let remote = ["remote", "wrongSpace", "focusChanged"].contains(fault)
+      let mechanism: WindowOperation = remote ? .restoreElsewhere :
+        (fault == "satisfied" || fault == "changed" ? .satisfied : .restore)
       let command = WindowCommand(lease: "lab", operation: ref(), action: "show", target: "selected",
         epoch: 1, mechanism: mechanism, deadline: .now + .seconds(5))
       if fault == "takeover" { fence.takeover() }
@@ -433,25 +436,25 @@ final class WindowDiscoveryTests: XCTestCase {
             if fault == "notSent" { throw Refusal.stale }
             $0.dispatched = fault == "pending" ? nil : true
             if fault == "pending" { throw CancellationError() }
-            if fault == "verified" {
-              $0.onCurrentSpace = true
-              $0.focusChanged = false
+            if fault == "verified" || remote {
+              $0.onCurrentSpace = !remote || fault == "wrongSpace"
+              $0.focusChanged = fault == "focusChanged"
             }
           }
         }
       }
-      if fault == "satisfied" || fault == "verified" {
+      if fault == "satisfied" || fault == "verified" || fault == "remote" {
         let result = try run()
         XCTAssertEqual(result.dispatched, fault != "satisfied")
         if fault == "satisfied" { XCTAssertNil(result.onCurrentSpace) }
       } else {
         XCTAssertThrowsError(try run()) {
           let expected = ["yield", "takeover"].contains(fault) ? "USER_BUSY"
-            : ["pending", "sent"].contains(fault) ? "UNKNOWN_OUTCOME" : "STALE_TARGET"
+            : remote || ["pending", "sent"].contains(fault) ? "UNKNOWN_OUTCOME" : "STALE_TARGET"
           XCTAssertEqual(DiagnosticSession.failureCode($0), expected)
         }
       }
-      XCTAssertEqual(entered, ["notSent", "pending", "sent", "verified"].contains(fault))
+      XCTAssertEqual(entered, remote || ["notSent", "pending", "sent", "verified"].contains(fault))
       if fault == "takeover" { XCTAssertThrowsError(try fence.requireControl()) }
       else { XCTAssertNoThrow(try fence.requireControl()) }
     }
@@ -537,7 +540,7 @@ final class WindowDiscoveryTests: XCTestCase {
   extension WindowDiscoveryTests {
     // Opt in only on an attended, idle Mac. Never select a running app by name.
     private func withWindowLab(
-      background: Bool = false,
+      background: Bool = false, otherSpace: Bool = false,
       _ run: (ProcessRef, Pipe, (UInt8) throws -> Void) throws -> Void
     ) throws {
       try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_WINDOW_LAB"] == "1")
@@ -570,6 +573,7 @@ final class WindowDiscoveryTests: XCTestCase {
       let commands = Pipe()
       let events = Pipe()
       child.executableURL = executable
+      if otherSpace { child.arguments = ["--other-space"] }
       child.standardInput = commands
       child.standardOutput = events
       try child.run()
@@ -578,7 +582,9 @@ final class WindowDiscoveryTests: XCTestCase {
         child.waitUntilExit()
       }
       func expectEvent(_ state: UInt8) throws {
-        try demand(events.fileHandleForReading.readData(ofLength: 1) == Data([state]))
+        let received = events.fileHandleForReading.readData(ofLength: 1).first
+        XCTAssertEqual(received, state)
+        try demand(received == state)
       }
       try expectEvent(1)
       let app = try XCTUnwrap(NSRunningApplication(processIdentifier: child.processIdentifier))
@@ -614,6 +620,51 @@ final class WindowDiscoveryTests: XCTestCase {
         try demand(!app.isActive && NSWorkspace.shared.frontmostApplication == front)
       }
       try withExtendedLifetime(input) { try run(process, commands, expectEvent) }
+    }
+
+    func testDirectedInputOnAnotherSpace() throws {
+      try XCTSkipUnless(ProcessInfo.processInfo.environment["AGH_CUA_SPACE_LAB"] == "1")
+      try withWindowLab(background: true, otherSpace: true) { process, commands, expectEvent in
+        let front = try XCTUnwrap(NSWorkspace.shared.frontmostApplication)
+        guard front.processIdentifier != process.pid else { return XCTFail("Lab unexpectedly in front") }
+        let spaces = try WindowSpace.currentDisplays()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(ref())
+        let lock = try LoginLock(path: file.path)
+        defer {
+          withExtendedLifetime(lock) {}
+          try? FileManager.default.removeItem(at: file)
+        }
+        let access = SessionFence(appMode: true, activity: { 0 })
+        try access.protectKeys(lock.marker)
+        try access.open("lab", 1)
+        let desktop = try Desktop(process: process, ownedSample: false, access: access,
+          model: true, authorizedDesktop: true)
+        let rows = try desktop.publicListWindows(baseline: ref(), deadline: .now + .seconds(3), check: {})
+        let row = try XCTUnwrap(rows.first { $0["title"] as? String == "AGHWindowLab" })
+        guard row["onCurrentSpace"] as? Bool == false && row["isOnScreen"] as? Bool == false
+        else { return XCTFail("Expected an off-Space window") }
+        let id = try row.string("windowId")
+        try desktop.perform("getState", ["windowId": id])
+        let frame = try desktop.perform("screenshot", ["windowId": id])
+        let x = try frame.number("pixelWidth") / 2
+        let y = try frame.number("pixelHeight") * 4 / 5
+        func verify(_ state: UInt8) throws {
+          Thread.sleep(forTimeInterval: 0.15)
+          try commands.fileHandleForWriting.write(contentsOf: Data([7]))
+          try expectEvent(state)
+          XCTAssertEqual(NSWorkspace.shared.frontmostApplication, front)
+          XCTAssertEqual(try WindowSpace.currentDisplays(), spaces)
+        }
+        // Simulate a slow inference after consuming the screenshot.
+        desktop.evidence.evictExpired(grant: 1, epoch: 1, now: .now + .seconds(35))
+        try desktop.perform("click", ["windowId": id, "x": x, "y": y])
+        try verify(7)
+        try desktop.perform("screenshot", ["windowId": id], tool: "verify-focus")
+        try desktop.perform("typeText", ["text": "跨Space!"])
+        try verify(8)
+        try desktop.perform("pressKey", ["key": "Backspace"])
+        try verify(9)
+      }
     }
 
     // Local AppKit windows and real WindowServer rows, without remote AX or activation.

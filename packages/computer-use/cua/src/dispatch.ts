@@ -42,7 +42,7 @@ const recovery = {
   WINDOW_UNAVAILABLE: 'reobserve',
   WINDOW_CHANGED: 'reobserve',
   STALE_SNAPSHOT: 'reobserve',
-  BACKGROUND_RESTORE_UNAVAILABLE: 'wait_user',
+  BACKGROUND_RESTORE_UNAVAILABLE: 'reobserve',
   CONTROL_LOST: 'handoff',
   SENSITIVE: 'handoff',
   LOGIN_REQUIRED: 'handoff',

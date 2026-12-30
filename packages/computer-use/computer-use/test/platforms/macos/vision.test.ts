@@ -393,11 +393,18 @@ mac('binds direct methods to the reviewed app, session, grant and one-use permit
     expect(await run('show', { appHandle: 'a', windowId: 'parked' })).toMatchObject(noWindow)
     expect(await run('getState', { appHandle: 'a', windowId: 'parked' })).toMatchObject({ snapshotId: 'new' })
     remote = true
-    token = 'parked'
-    expect(await run('show', { appHandle: 'a' })).toMatchObject({ dispatched: false, windowId: 'parked' })
+    token = '42'
+    expect(await run('show', { appHandle: 'a' })).toMatchObject({ dispatched: false, windowId: '42' })
+    // An app activation may return no window. Only the same observed
+    // WindowServer number can be recovered, via a new signed list.
+    expect(await run('activate', { appHandle: 'a' })).toMatchObject({ dispatched: true })
+    expect(await run('screenshot', { appHandle: 'a', windowId: '43' })).toMatchObject({
+      kind: 'deny',
+      code: 'STALE_TARGET',
+    })
     fake.confirm.mockResolvedValue(true)
-    expect(await run('screenshot', { appHandle: 'a', windowId: 'parked' })).toMatchObject({
-      windowId: 'parked',
+    expect(await run('screenshot', { appHandle: 'a', windowId: '42' })).toMatchObject({
+      windowId: '42',
       pixelWidth: 1,
       pixelHeight: 1,
     })
@@ -565,7 +572,9 @@ mac('binds direct methods to the reviewed app, session, grant and one-use permit
       { method: 'getState', params: { appHandle: 'a', windowId: 'parked' } },
       { method: 'listWindows', params: { appHandle: 'a' } },
       { method: 'show', params: { appHandle: 'a' } },
-      { method: 'screenshot', params: { appHandle: 'a', windowId: 'parked' } },
+      { method: 'activate', params: { appHandle: 'a' } },
+      { method: 'listWindows', params: { appHandle: 'a' } },
+      { method: 'screenshot', params: at('42') },
       { method: 'listWindows', params: { appHandle: 'a' } },
       { method: 'show', params: { appHandle: 'a' } },
       { method: 'getState', params: at('parked-B') },

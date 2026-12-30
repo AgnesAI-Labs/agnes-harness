@@ -60,7 +60,10 @@ const reviewHints = new Map([
   ['INVALID_REQUEST', 'The request was invalid or duplicated. Verify the previous result. Do not replay it.'],
   ['INVALID_RESULT', 'The device returned invalid data.'],
   ['VISION_UNAVAILABLE', 'VISION_UNAVAILABLE. The current model cannot read screenshots.'],
-  ['STALE_TARGET', 'STALE_TARGET. The target reference is no longer valid. Do not repeat a write.'],
+  [
+    'STALE_TARGET',
+    'STALE_TARGET. The target reference is no longer valid. Refresh the window list and verify the original window before reading. Do not repeat a write.',
+  ],
   ['WINDOW_NOT_EXPOSED', 'WINDOW_NOT_EXPOSED. Window metadata alone cannot identify controls.'],
   [
     'WINDOW_UNAVAILABLE',
@@ -76,7 +79,7 @@ const reviewHints = new Map([
   ],
   [
     'BACKGROUND_RESTORE_UNAVAILABLE',
-    'BACKGROUND_RESTORE_UNAVAILABLE. The window could not be restored in the background without switching focus or Spaces. Ask the user to bring the window to the current Space before continuing, or use the existing window ID with background observation and input if it is already visible.',
+    'BACKGROUND_RESTORE_UNAVAILABLE. Background restore was not sent. Refresh the window list and reobserve the same window. If screenshot is available, inspect it even when getState is empty. Authorized directed input can work on another Space without restoring the window. Verify the control before clicking and the focused receiver before typing. Do not retry show or activate automatically. If the target cannot be verified, ask the user to bring it into view.',
   ],
   ['EXPIRED_PLAN', 'The plan expired. Check the target and prepare a new plan.'],
   ['STALE_REVIEW', 'The review changed. Check the target and prepare a new plan for review.'],

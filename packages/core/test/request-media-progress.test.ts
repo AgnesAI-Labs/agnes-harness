@@ -142,7 +142,8 @@ async function capture(scenario: string) {
       for (const frame of frames) received.push(frame.consume())
       if (scenario.startsWith('slow ')) {
         const now = performance.now()
-        const clock = vi.spyOn(performance, 'now').mockReturnValue(now + 12000)
+        const elapsed = scenario === 'slow timeout' ? 91_000 : 34_000
+        const clock = vi.spyOn(performance, 'now').mockReturnValue(now + elapsed)
         restoreClock = () => clock.mockRestore()
         if (scenario === 'slow revoked') active = false
       }
@@ -196,7 +197,7 @@ async function capture(scenario: string) {
             frame: 'f',
             grantRevision: 1,
             until: performance.now() + 9000,
-            ...(scenario.startsWith('slow ') && { receiptUntil: performance.now() + 29000 }),
+            ...(scenario.startsWith('slow ') && { receiptUntil: performance.now() + 90_000 }),
             current: () => {
               duringCheck?.()
               return active
@@ -299,7 +300,7 @@ async function capture(scenario: string) {
   }
 }
 
-it.each(['slow success', 'slow revoked'])(
+it.each(['slow success', 'slow revoked', 'slow timeout'])(
   'settles consumed frames after slow inference (%s)',
   async (scenario) => {
     const { received, delivered } = await capture(scenario)

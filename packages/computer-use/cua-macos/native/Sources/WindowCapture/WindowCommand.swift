@@ -15,7 +15,7 @@ struct WindowCommand {
     try access.checkInput(activity)
     try Task.checkCancellation()
     if action == "show" {
-      guard [.satisfied, .restore, .unhide, .reopen].contains(mechanism) else { throw Refusal.forbidden }
+      guard [.satisfied, .restore, .restoreElsewhere, .unhide, .reopen].contains(mechanism) else { throw Refusal.forbidden }
     }
     guard try resolve() == mechanism, deadline > .now else { throw Refusal.stale }
     if mechanism == .satisfied {
@@ -34,7 +34,8 @@ struct WindowCommand {
         } else {
           let approved = reopenFocus && mechanism == .reopen && attempt.focusChanged == true
             && attempt.receiver == true
-          guard attempt.onCurrentSpace == true, approved || attempt.focusChanged == (mechanism.way == "focus")
+          guard attempt.onCurrentSpace == (mechanism != .restoreElsewhere),
+            approved || attempt.focusChanged == (mechanism.way == "focus")
           else { throw Refusal.unconfirmed }
         }
       } catch {

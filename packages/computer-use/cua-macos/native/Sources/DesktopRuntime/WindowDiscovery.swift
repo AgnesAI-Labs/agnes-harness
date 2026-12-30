@@ -226,6 +226,25 @@ struct WindowStore {
     published = records.compactMap { $0.0.pid == pid ? byID[$0.0.id] : nil } + published
   }
 
+  // A read-only app show can use a still-live document even if an unrelated
+  // panel vanished. Prefer a local document over one displayed on another Space.
+  func displayedDocument(_ records: [WindowLayer.Record], pid: pid_t,
+    space: (CGWindowID) -> WindowSpace) -> CGWindowID? {
+    var remote: CGWindowID?
+    for (layer, title) in records {
+      guard layer.pid == pid, layer.layer == 0, layer.alpha == 1,
+        let prior = metadataRows[layer.id]?.layer, prior.pid == pid,
+        prior.layer == layer.layer, prior.bounds == layer.bounds, prior.alpha == layer.alpha,
+        !PixelControl.sensitive(title) else { continue }
+      let status = space(layer.id)
+      if layer.onScreen && status.current == true { return layer.id }
+      if remote == nil, !layer.onScreen, status.current == false, status.orderedIn == true {
+        remote = layer.id
+      }
+    }
+    return remote
+  }
+
   // Compare adjacent samples of the validated process only. Matching CG
   // records justify a fresh metadata read, never a durable identity or AX access.
   func refreshedMetadata(_ token: String, after prior: WindowStore) throws -> String {

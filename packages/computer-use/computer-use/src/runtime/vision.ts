@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import { macScreenshotReviewMs } from '@agnes/cua'
 import type { CuaResult } from '@agnes/cua/protocol'
-import type { Call } from '@agnes/cua-contract'
+import type { Call, Platform } from '@agnes/cua-contract'
 import type { ActionReviewPort } from '@agnes/extension-api/action-review'
 import type { desktopApproval } from './desktop-approval.js'
 
@@ -18,6 +19,7 @@ export function createVision(
   current: () => boolean,
   readable: () => boolean,
   revision: () => number,
+  platform: Platform,
 ) {
   let imageOwner: string | undefined
   let active:
@@ -57,7 +59,8 @@ export function createVision(
     // Image bytes expire independently. Only a delivered frame can leave
     // a coordinate reference, which never renews on an AX read.
     const until = Math.max(started + 7000, performance.now() + 9900)
-    const coordinateUntil = started + 30_000
+    const receiptUntil = started + (platform === 'darwin' ? macScreenshotReviewMs : 30_000)
+    let coordinateUntil = receiptUntil
     const valid = (): boolean => performance.now() < until && entry.valid()
     const entry = {
       windowId,
@@ -81,12 +84,16 @@ export function createVision(
           height,
           grantRevision,
           until,
-          receiptUntil: coordinateUntil,
+          receiptUntil,
           current: entry.valid,
           settle(ok) {
             if (!entry.valid()) return
-            if (ok) entry.delivered = true
-            else retire()
+            if (!ok) return retire()
+            if (entry.delivered) return
+            // Model latency must not consume the entire interaction window.
+            // A repeated receipt can never renew an old observation.
+            coordinateUntil = Math.min(receiptUntil, performance.now() + 30_000)
+            entry.delivered = true
           },
         },
         signal,

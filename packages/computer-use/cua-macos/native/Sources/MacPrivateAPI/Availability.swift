@@ -88,6 +88,13 @@ package struct PrivateAcceptance {
     return PrivateAcceptance(host: host, mechanisms: [.axIdentity])
   }
 
+  // App-scoped text and key pairs follow the application's own focus. This
+  // grants neither window routing nor evidence for a specific AX shortcut.
+  package static func applicationInput(host: PrivateAPIHost) -> PrivateAcceptance? {
+    guard host.supportedABI else { return nil }
+    return PrivateAcceptance(host: host, mechanisms: [.privatePID], receipts: [.process(.skyLight)])
+  }
+
   // Window-directed pointer input selected only after a screenshot-authorized
   // CG window check, owner process validation and geometry revalidation.
   // The availability layer still requires the resolved symbols and post
@@ -129,6 +136,10 @@ package struct PrivateAvailability {
 
   // Choose once from the resolved symbols. A disabled or unverified private
   // route must never select the public route in its place.
+  package var usePublicApplicationInput: Bool {
+    !symbols.contains(.postPID) && !disabled.contains(.publicPID)
+  }
+
   private var pidRoute: (mechanism: PrivateMechanism, delivery: Delivery) {
     symbols.contains(.postPID) ? (.privatePID, .skyLight) : (.publicPID, .coreGraphics)
   }

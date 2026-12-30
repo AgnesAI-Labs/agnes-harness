@@ -50,7 +50,7 @@ export type {
   Subject,
   TargetFacts,
 } from './review.js'
-export { digest } from './review.js'
+export { digest, macScreenshotReviewMs } from './review.js'
 export { createWindowTargets } from './targets.js'
 
 export interface ComputerUseService {

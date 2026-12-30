@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto'
 import { isDeepStrictEqual as equal } from 'node:util'
 import {
   accessFor,
+  approvalFor,
   type Commit,
   digest,
   type Ready,
@@ -179,7 +180,7 @@ export function createSampleSubmission(options: SampleSubmissionOptions) {
       p &&
         !p.commit &&
         r.subject.risk === 'outward' &&
-        r.approval === 'outward_once' &&
+        r.approval === approvalFor(call.permissionMode, r.subject.risk, p.op) &&
         equal(p.evidence, r.subject.evidence) &&
         p.target === r.subject.targetDigest &&
         r.method === p.op.method &&
@@ -364,8 +365,7 @@ export function createSampleSubmission(options: SampleSubmissionOptions) {
             review.expires > Date.now() &&
             review.subjectRevision === commit.subjectRevision &&
             review.operationId === commit.operationId &&
-            !!commit.decisionId &&
-            (call.permissionMode !== 'step' || review.decision === commit.decisionId),
+            (call.permissionMode === 'app' || (!!review.decision && review.decision === commit.decisionId)),
         )
         const keys = [
           p.envelope,

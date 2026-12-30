@@ -136,21 +136,31 @@ async function run(
         if (native?.method === 'findApps' && scenario === 'read') throw Error(denial)
         if (scenario === 'sync failure') throw Error('private-failure-detail')
         if (scenario === 'queue string failure') throw Error('DESKTOP_QUEUE_TIMEOUT')
-        if (scenario === 'wrong operation failure' || scenario === 'wrong epoch failure') {
+        if (
+          scenario === 'background refusal' ||
+          scenario === 'wrong operation failure' ||
+          scenario === 'wrong epoch failure'
+        ) {
           const proof = proofs[0]
           if (!proof) throw Error('missing proof')
-          throw Object.defineProperty(Error('DESKTOP_QUEUE_TIMEOUT'), 'details', {
-            value: Object.freeze({
-              actionId: proof.actionId,
-              effectId: proof.effectId,
-              operationId: scenario === 'wrong operation failure' ? 'foreign' : proof.operationId,
-              epoch: scenario === 'wrong epoch failure' ? proof.cancelEpoch + 1 : proof.cancelEpoch,
-              connection: 'private-failure-detail',
-              dispatch: 'not_sent',
-              effect: 'not_attempted',
-              cleanup: 'clear',
-            }),
-          })
+          const refused = scenario === 'background refusal'
+          throw Object.defineProperty(
+            Error(refused ? 'BACKGROUND_RESTORE_UNAVAILABLE' : 'DESKTOP_QUEUE_TIMEOUT'),
+            'details',
+            {
+              value: Object.freeze({
+                actionId: proof.actionId,
+                effectId: proof.effectId,
+                operationId: scenario === 'wrong operation failure' ? 'foreign' : proof.operationId,
+                epoch: scenario === 'wrong epoch failure' ? proof.cancelEpoch + 1 : proof.cancelEpoch,
+                connection: 'private-failure-detail',
+                ...(refused && { dispatched: false }),
+                dispatch: 'not_sent',
+                effect: 'not_attempted',
+                cleanup: 'clear',
+              }),
+            },
+          )
         }
         if (scenario === 'async failure') return Promise.reject(Error('private-failure-detail'))
         return Promise.resolve(native?.result ?? null)
@@ -470,7 +480,14 @@ it.each([
   ['covered', 'invoke', { ok: true, receipt: { dispatch: 'sent' } }, 'unknown'],
   ['covered', 'typeText', { dispatched: true }, 'sent'],
   ['covered', 'show', { dispatched: false }, 'not_sent'],
-  ['covered', 'show', { dispatched: false, windowId: 'parked-B', foregroundChanged: false }, 'not_sent'],
+  ['covered', 'show', { dispatched: false, windowId: null, foregroundChanged: false }, 'not_sent'],
+  ['covered', 'show', { dispatched: true, windowId: 'parked-B', foregroundChanged: false }, 'sent'],
+  [
+    'covered',
+    'show',
+    { dispatched: false, windowId: 'parked-B', foregroundChanged: false },
+    'already_satisfied',
+  ],
   ['handoff', 'handoff', { handoffId: 'ticket', state: 'waiting_for_user' }, 'waiting_for_user'],
   ['handoff', 'handoff', { state: 'waiting_for_user' }, 'unknown'],
   ['handoff', 'handoff', { handoffId: 'ticket', state: 'paused' }, 'unknown'],
@@ -487,6 +504,18 @@ it.each([
     expect(JSON.stringify(r.phases)).not.toContain('ticket')
   },
 )
+
+it('preserves a verified background refusal on show without treating it as satisfied', async () => {
+  const r = await run('background refusal', undefined, { method: 'show' })
+  expect(r.projected).toMatchObject({
+    action: 'show',
+    outcome: 'not_sent',
+    errorCode: 'BACKGROUND_RESTORE_UNAVAILABLE',
+  })
+  expect(r.result).toMatchObject({ isError: true, code: 'TOOL_REJECTED_BEFORE_EFFECT' })
+  expect(JSON.stringify(r.result)).toContain('Refresh the window list')
+  expect(JSON.stringify(r.result)).toContain('directed input')
+})
 
 it.each([
   ['read', 'IMAGE_VALIDATION_FAILED', 'failed', 'IMAGE_VALIDATION_FAILED'],
@@ -681,6 +710,9 @@ it.each([
   'failure',
   'revoked',
   'revoked during budget',
+  'reasoning frame',
+  'unbounded frame',
+  'frame with prompt override',
   'changed route',
   'paused',
   'cancelled',
@@ -701,7 +733,23 @@ it.each([
       : textTurn('received'),
     textTurn('later'),
   ])
-  const model = fakeModel({ route: 'default', id: 'm', input: ['text', 'image'] })
+  const mapped = ['reasoning frame', 'unbounded frame', 'frame with prompt override'].includes(scenario)
+  const success = scenario === 'success' || scenario === 'reasoning frame'
+  let model = fakeModel({ route: 'default', id: 'm', input: ['text', 'image'] })
+  if (mapped) {
+    const { getApiKeyProvider } = await import('@agnes/ai')
+    const adapter = await getApiKeyProvider('deepseek')!.createAdapter({ modelIds: ['deepseek-flash'] })
+    const flash = adapter.models('deepseek')[0]!
+    model = { ...flash, route: 'default', id: 'm' }
+    if (scenario === 'frame with prompt override')
+      model = { ...model, compat: { chatTemplateKwargs: { instruction: 'extra prompt' } } }
+    if (scenario !== 'unbounded frame')
+      provider.localBounds = (wire) =>
+        adapter.localBounds?.('deepseek', { ...wire, route: 'deepseek', model: flash.id })
+  }
+  const production = mapped
+    ? (await import('@agnes/host')).createProductionImageInputTokenFallback()
+    : undefined
   provider.models = () => [model]
   const received: string[] = []
   const counted: string[] = []
@@ -838,10 +886,11 @@ it.each([
         maxInspections: 8,
       },
     },
-    imageInputTokenFallback: ({ imageCount, wire }) => {
+    imageInputTokenFallback: (input) => {
+      const { imageCount, wire } = input
       for (const m of wire.messages) for (const b of m.content) if (b.type === 'image') counted.push(b.data)
       if (scenario === 'revoked during budget') active = false
-      return { tokens: 512, imageCount }
+      return production ? production(input) : { tokens: 512, imageCount }
     },
   })
   await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
@@ -877,22 +926,23 @@ it.each([
   if (scenario === 'cancelled' || scenario === 'paused') await session.abort()
   else {
     const outcome = await session.runInference()
+    if (mapped && !success) expect(outcome).toMatchObject({ phase: 'terminal', reason: 'budget' })
     if (scenario === 'failure' || scenario === 'revoked during budget')
       expect(outcome.phase).toBe('failure_drain')
   }
-  if (scenario === 'success' && session.op()) await session.endTurn('completed')
-  if (scenario === 'success' || scenario === 'cancelled') expect(feedback?.aborted).toBe(true)
+  if (success && session.op()) await session.endTurn('completed')
+  if (success || scenario === 'cancelled') expect(feedback?.aborted).toBe(true)
   const image = Buffer.from(mediaPng).toString('base64')
-  if (['success', 'failure', 'revoked during budget'].includes(scenario)) {
+  if (success || ['failure', 'revoked during budget'].includes(scenario)) {
     expect(counted.length).toBeGreaterThan(0)
     for (const placeholder of counted) {
       expect(placeholder).toHaveLength(image.length)
       expect(placeholder).not.toBe(image)
     }
   }
-  expect(received).toEqual(['success', 'failure'].includes(scenario) ? [image] : [])
+  expect(received).toEqual(success || scenario === 'failure' ? [image] : [])
   expect(remoteImages).toEqual([])
-  expect(delivered).toEqual([scenario === 'success'])
+  expect(delivered).toEqual([success])
   active = false
   const rows = await log.scan({ fromSeq: 1, toSeq: log.lastSeq })
   expect(JSON.stringify([rows, provider.requests])).not.toContain(image)

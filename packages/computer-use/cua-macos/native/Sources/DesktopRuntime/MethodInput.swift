@@ -275,6 +275,7 @@ extension Desktop {
     guard let source = CGEventSource(stateID: .combinedSessionState) else {
       throw Refusal.unavailable
     }
+    let server = WindowServerAPI()
     let parts = try UnicodeInsertion.chunks(text)
     let stroke = KeyStroke(code: CGKeyCode(49), flags: [])
     lightFocusedWindow(call, lease: lease)
@@ -285,29 +286,11 @@ extension Desktop {
         try check()
         guard alive() else { throw Refusal.unconfirmed }
         let pair = try stroke.events(source: source)
-        try UnicodeInsertion.encode(Array(part.utf16), on: pair.down)
-        let ready = {
-          desktopAvailable() && Permissions.accessibilityGranted && target.isCurrent
-            && CGPreflightPostEventAccess()
-            && (try? KeyboardPlan.released(stroke.code)) != nil
-        }
-        let result = KeyStroke.send(pair, in: fence, owner: owner, marker: marker,
-          alive: alive, ready: ready,
-          down: { event in
-            event.timestamp = DispatchTime.now().uptimeNanoseconds
-            event.postToPid(target.pid)
-            Thread.sleep(forTimeInterval: 0.008)
-          },
-          release: { event in
-            guard CGPreflightPostEventAccess(),
-              !CGEventSource.keyState(.hidSystemState, key: stroke.code), target.isCurrent else {
-              return false
-            }
-            event.timestamp = DispatchTime.now().uptimeNanoseconds
-            event.postToPid(target.pid)
-            guard target.isCurrent else { return false }
-            return (try? KeyboardPlan.released(stroke.code)) != nil
-          })
+        let units = Array(part.utf16)
+        try UnicodeInsertion.encode(units, on: pair.down)
+        try UnicodeInsertion.encode(units, on: pair.up)
+        let result = try stroke.sendApplicationPair(pair, to: target, server: server,
+          in: fence, owner: owner, marker: marker, alive: alive)
         _ = try requireDelivery(result)
         Thread.sleep(forTimeInterval: 0.008)
       }
@@ -348,30 +331,8 @@ extension Desktop {
     try fence.dispatch(lease, epoch: call.epoch, action: call.operation, activity: activity) {
       try check()
       let alive = { .now < deadline && fence.holding(owner, activity: activity) }
-      let ready = {
-        desktopAvailable() && Permissions.accessibilityGranted && target.isCurrent
-          && CGPreflightPostEventAccess()
-          && (!system || (InputAdmission.system.ready &&
-            NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid))
-          && (try? KeyboardPlan.released(stroke.code)) != nil
-      }
-      let result = KeyStroke.send(pair, in: fence, owner: owner, marker: marker,
-        alive: alive, ready: ready,
-        down: { event in
-          event.timestamp = DispatchTime.now().uptimeNanoseconds
-          if system { event.post(tap: .cghidEventTap) } else { event.postToPid(target.pid) }
-          Thread.sleep(forTimeInterval: 0.008)
-        },
-        release: { event in
-          guard CGPreflightPostEventAccess(),
-            !CGEventSource.keyState(.hidSystemState, key: stroke.code), system || target.isCurrent else {
-            return false
-          }
-          event.timestamp = DispatchTime.now().uptimeNanoseconds
-          if system { event.post(tap: .cghidEventTap) } else { event.postToPid(target.pid) }
-          guard target.isCurrent else { return false }
-          return (try? KeyboardPlan.released(stroke.code)) != nil
-        })
+      let result = try stroke.sendApplicationPair(pair, to: target, server: WindowServerAPI(),
+        system: system, in: fence, owner: owner, marker: marker, alive: alive)
       _ = try requireDelivery(result)
     }
     return ["dispatched": true]

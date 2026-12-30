@@ -199,8 +199,10 @@ function toWireMessage(m: RequestMessage, media: readonly MediaPair[], session: 
   }
 }
 
-const frameBudgets = new WeakSet<WireBody>()
+const frameBudgets = new WeakMap<WireBody, number>()
 export const isFrameBudgetWire = (wire: WireBody) => frameBudgets.has(wire)
+export const onlyFrameImages = (wire: WireBody, images: number) =>
+  images > 0 && frameBudgets.get(wire) === images
 
 // Local budget fallback only. Never give a counter, trace or hook the private pixels.
 // Preserve each original inline proof at its shifted ordinal and account for the
@@ -227,7 +229,7 @@ export function frameBudgetWire(wire: WireBody, frames: readonly FrameCandidate[
   })
   if (remaining.size) throw new CoreError('E_ENVELOPE', 'Computer frame lacks its tool result')
   const copy = { ...wire, messages }
-  frameBudgets.add(copy)
+  frameBudgets.set(copy, frames.length)
   legacyWires.set(copy, { session: wire.sessionKey, hash: wire.derivedHash, images })
   return copy
 }

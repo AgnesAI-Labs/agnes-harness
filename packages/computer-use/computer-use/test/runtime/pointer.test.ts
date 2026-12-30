@@ -9,7 +9,7 @@ it('keeps screenshot review live for slow inference without extending writes', a
   const shot = (await prepare('screenshot', window)).ready
   const click = (await prepare('click', { ...window, x: 1, y: 2 })).ready
   if (shot.kind !== 'read' || click.kind !== 'write') throw Error('expected reviewed actions')
-  expect(Date.parse(shot.expiresAt) - now).toBeGreaterThan(25_000)
+  expect(Date.parse(shot.expiresAt) - now).toBeGreaterThan(85_000)
   expect(Date.parse(click.expiresAt) - now).toBeLessThan(15_000)
 })
 
@@ -58,6 +58,7 @@ it.each([
   'delivery',
   'expired',
   'deliveredAfterInference',
+  'lateReceipt',
   'listed',
 ])('requires a delivered, live frame for pixel authority (%s)', async (scenario) => {
   let current = true,
@@ -68,6 +69,7 @@ it.each([
     () => true,
     () => current,
     () => revision,
+    'darwin',
   )
   const controller = new AbortController()
   const stage = Object.assign(
@@ -76,7 +78,8 @@ it.each([
       if (scenario === 'expired') vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 10000)
       if (scenario === 'validation') throw Object.assign(Error('private detail'), { name: 'SafeImageError' })
       if (scenario === 'delivery') throw Error('private detail')
-      if (scenario !== 'deliveredAfterInference') frame.settle(scenario !== 'denied')
+      if (scenario !== 'deliveredAfterInference' && scenario !== 'lateReceipt')
+        frame.settle(scenario !== 'denied')
       if (scenario === 'cancelled') controller.abort()
     }),
     { maxEdge: 100, maxBytes: scenario === 'oversize' ? 10 : 8192 },
@@ -101,17 +104,22 @@ it.each([
   } finally {
     if (scenario === 'expired') vi.restoreAllMocks()
   }
-  if (scenario === 'deliveredAfterInference') {
+  if (scenario === 'deliveredAfterInference' || scenario === 'lateReceipt') {
     const now = performance.now()
     const clock = vi.spyOn(performance, 'now')
     try {
-      clock.mockReturnValue(now + 12_000)
-      const frame = stage.mock.calls[0]![0]
+      const elapsed = scenario === 'lateReceipt' ? 91_000 : 34_000
+      clock.mockReturnValue(now + elapsed)
+      const frame = stage.mock.calls[0]?.[0]
+      if (!frame) throw Error('missing screenshot')
       expect(frame.until).toBeLessThan(performance.now())
       expect(vision.delivered('front')).toBe(false)
       frame.settle(true)
-      expect(vision.delivered('front')).toBe(true)
-      clock.mockReturnValue(now + 31_000)
+      expect(vision.delivered('front')).toBe(scenario === 'deliveredAfterInference')
+      clock.mockReturnValue(now + elapsed + 29_000)
+      expect(vision.delivered('front')).toBe(scenario === 'deliveredAfterInference')
+      frame.settle(true)
+      clock.mockReturnValue(now + elapsed + 31_000)
       expect(vision.delivered('front')).toBe(false)
     } finally {
       clock.mockRestore()
