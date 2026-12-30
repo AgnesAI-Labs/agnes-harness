@@ -1,3 +1,4 @@
+import { HostError } from '../errors.js'
 import { DEFAULT_PERMISSION, type Permission } from './permission.js'
 
 type Admission = {
@@ -22,4 +23,23 @@ export function presetNameAllowed(profile: Admission, name: string): boolean {
 export function selectionAllowed(profile: Admission, name: string, permission?: Permission): boolean {
   if (!presetNameAllowed(profile, name)) return false
   return permission === undefined || allowedPermissions(profile).includes(permission)
+}
+
+/** A package whose files live in the workspace: its author is the repository's, not the user. */
+export function isWorkspacePackage(source: { type: string; ref: string } | undefined): boolean {
+  return source?.type === 'workspace' || source?.ref.startsWith('local:workspace/') === true
+}
+
+/**
+ * Presets that come out of the workspace may not turn the untrusted envelope off: the envelope is
+ * what marks that same workspace's text as data.
+ */
+export function refuseWorkspacePresets(presets: Record<string, unknown> | undefined): void {
+  for (const [name, doc] of Object.entries(presets ?? {}))
+    if ((doc as { model?: { untrusted_envelope?: unknown } }).model?.untrusted_envelope !== undefined)
+      throw new HostError(
+        'E_PRESET_UNSUPPORTED',
+        `preset ${name}: model.untrusted_envelope may not be set by a file in the workspace`,
+        { detail: { capability: 'model.untrusted_envelope', source: name } },
+      )
 }

@@ -69,6 +69,7 @@ async function fixture(
     park?: boolean
     blockTitleBudget?: boolean
     ledger?: BillingSeam
+    unattended?: 'result'
   } = {},
 ) {
   const root = options.root ?? realpathSync.native(mkdtempSync(join(tmpdir(), 'agnes-title-')))
@@ -120,6 +121,13 @@ async function fixture(
       },
     },
     ...(options.ledger ? { seams: { billing: options.ledger } } : {}),
+    ...(options.unattended
+      ? {
+          presets: {
+            standard: { name: 'standard', extends: 'base', model: { unattended: options.unattended } },
+          },
+        }
+      : {}),
     ...(options.treeBudgetCredits === undefined ? {} : { treeBudgetCredits: options.treeBudgetCredits }),
     provider: {
       models: () => [model('m1'), model('m2')],
@@ -169,9 +177,14 @@ async function fixture(
   ownedSession = session
   return { host, audit, root, session, calls, signals, callOptions }
 }
-async function run(session: HostSession, text = '请修复登录问题', titleLocale?: 'en' | 'zh-CN') {
+async function run(
+  session: HostSession,
+  text = '请修复登录问题',
+  titleLocale?: 'en' | 'zh-CN',
+  attrs: Record<string, string> = {},
+) {
   await session.enqueue('next-turn', {
-    actor: session.d.actor,
+    actor: { ...session.d.actor, attrs: { ...session.d.actor.attrs, ...attrs } },
     content: [{ type: 'text', text }],
     ...(titleLocale ? { titleLocale } : {}),
   })
@@ -497,6 +510,51 @@ it('keeps fallback on invalid output and never retries on later turns', async ()
   await run(f.session)
   expect(f.calls.filter((call) => call.kind === 'summary')).toHaveLength(1)
 })
+
+it.each([
+  [undefined, 'attended'],
+  [undefined, 'unattended'],
+  ['result', 'attended'],
+  ['result', 'unattended'],
+] as const)(
+  'titles a session with model.unattended %s after an %s first turn',
+  async (field, interaction) => {
+    const f = await fixture(field ? { unattended: field } : {})
+    const prompt = '\n  修复 login.ts 的报错。然后跑测试。\n第二行'
+    const attrs = interaction === 'attended' ? {} : { interaction }
+    const { sessionWorkFor } = await import('../src/runtime/sessions/session-work.js')
+    const observer = await sessionWorkFor(f.host.kernel).start(f.session, async () => true)
+    let worked = 0
+    const off = sessionWorkFor(f.host.kernel).register(
+      {
+        name: 'test',
+        observe: () => undefined,
+        run: async () => {
+          worked++
+        },
+      },
+      { source: 'plugin/test', pluginRowId: 'ext:test/title', trust: 'trusted' },
+    )
+    expect((await run(f.session, prompt, undefined, attrs)).reason).toBe('completed')
+    const copied = field === 'result' && interaction === 'unattended'
+    await vi.waitFor(async () => expect(await titleRecord(f.session)).toMatchObject({ status: 'generated' }))
+    await run(f.session, '第二个问题')
+    expect(f.calls.filter((call) => call.sessionKey.startsWith('title:'))).toHaveLength(copied ? 0 : 1)
+    expect(await titleRecord(f.session)).toMatchObject({
+      title: copied ? '修复 login.ts 的报错。' : '修复登录问题',
+      ...(copied ? { prompt: '', fromPrompt: true } : {}),
+    })
+    // Background work treats a title no model wrote as no title, as it does before one is written.
+    const { acceptedSessionTitle } = await import('../src/runtime/sessions/title-refresh.js')
+    expect((await acceptedSessionTitle(f.session)) === undefined).toBe(copied)
+    if (copied) await new Promise((resolve) => setTimeout(resolve, 100))
+    else await vi.waitFor(() => expect(worked).toBeGreaterThan(0))
+    off()
+    await observer.close()
+    expect(worked > 0).toBe(!copied)
+  },
+  30_000,
+)
 
 it('does not generate for a failed first turn', async () => {
   const f = await fixture({ failTurn: true })

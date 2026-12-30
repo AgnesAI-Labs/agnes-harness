@@ -1,7 +1,13 @@
-import { mkdtemp, open, rm } from 'node:fs/promises'
+import { mkdtemp, open, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
-import { type BundleCatalog, expandBundles, type ProfileInputs, parsePackageBundles } from '@agnes/host'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import {
+  type BundleCatalog,
+  expandBundles,
+  type ProfileInputs,
+  parsePackageBundles,
+  refuseWorkspacePresets,
+} from '@agnes/host'
 import type { HeadlessRunBoot } from '../commands/run.js'
 import { UsageError } from '../errors.js'
 import { bootLocal, type LocalBootDeps } from './local.js'
@@ -25,10 +31,15 @@ async function readBundle(path: string): Promise<unknown> {
     await file.close()
   }
 }
+async function inWorkspace(file: string, workspace: string): Promise<boolean> {
+  const path = relative(await realpath(workspace), await realpath(file))
+  return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path)
+}
 /** Read static bundle data using Host's public format; executable package loading stays in Host. */
 export async function loadHeadlessBundle(
   specifier: string,
   cwd: string,
+  workspace = cwd,
 ): Promise<{ id: string; catalog: BundleCatalog }> {
   const isId =
     !isAbsolute(specifier) &&
@@ -36,8 +47,11 @@ export async function loadHeadlessBundle(
     // biome-ignore lint/suspicious/noControlCharactersInRegex: reject control bytes at the identifier or path boundary.
     /^[^\s\x00-\x1f]+#[a-z][a-z0-9-]{0,63}$/.test(specifier)
   if (isId) return { id: specifier, catalog: {} }
-  const document = await readBundle(resolve(cwd, specifier))
-  return { id: 'headless#run', catalog: parsePackageBundles('headless', { run: document }) }
+  const file = resolve(cwd, specifier)
+  const catalog = parsePackageBundles('headless', { run: await readBundle(file) })
+  if (await inWorkspace(file, workspace))
+    for (const entry of Object.values(catalog)) refuseWorkspacePresets(entry.document.presets)
+  return { id: 'headless#run', catalog }
 }
 export function applyHeadlessBundle(
   inputs: ProfileInputs,
@@ -49,7 +63,7 @@ export function applyHeadlessBundle(
 }
 /** Apply a transient bundle through Host profile inputs; never write desired admin defaults. */
 export async function bootHeadless(input: HeadlessRunBoot, deps: LocalBootDeps) {
-  const bundle = await loadHeadlessBundle(input.bundle, deps.cwd)
+  const bundle = await loadHeadlessBundle(input.bundle, deps.cwd, input.args.cwd ?? deps.cwd)
   const runtimeDirectory = await mkdtemp(join(tmpdir(), 'agh-headless-'))
   try {
     const boot = await bootLocal(input.args, {

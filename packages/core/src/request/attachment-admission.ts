@@ -265,10 +265,11 @@ export async function admitSessionAttachments(
         ).pixels
         if (deliveredPixels > USER_MESSAGE_IMAGE_LIMITS.maxAggregatePixels)
           throw new AttachmentError('ATTACHMENT_PIXELS')
-        const parts: string[] = []
-        for (let at = 0; at < requestBytes.length; at += 16384)
-          parts.push(String.fromCharCode(...requestBytes.subarray(at, at + 16384)))
-        modelImages.push({ type: 'image', data: btoa(parts.join('')), mimeType: decoded.mime })
+        modelImages.push({
+          type: 'image',
+          data: Buffer.from(requestBytes).toString('base64'),
+          mimeType: decoded.mime,
+        })
         if (decoded.width !== image.width || decoded.height !== image.height)
           throw new AttachmentError('ATTACHMENT_DATA')
       }

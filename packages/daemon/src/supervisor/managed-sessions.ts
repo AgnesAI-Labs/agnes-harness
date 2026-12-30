@@ -261,7 +261,10 @@ export function shellExitCode(detail: ManagedToolDetail): number | null {
   const match = /\[exit (-?\d+)\](?: \[output truncated by sandbox\])?\s*$/u.exec(output)
   if (!match) return null
   const code = Number(match[1])
-  return (code === 0) === !detail.result.isError ? code : null
+  // A code the outcome contradicts is one the command printed. 1 fits either: a query that found
+  // nothing ends with it and is not an error.
+  const fits = detail.result.isError ? code !== 0 : code === 0 || code === 1
+  return fits ? code : null
 }
 
 /** Generations and forks a lineage walk follows before it refuses. */

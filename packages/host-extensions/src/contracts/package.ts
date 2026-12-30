@@ -125,6 +125,8 @@ export type SeamInitContext = {
   }>
   /** Available to ecosystem extensions after the seam phase, never a raw exec substitute. */
   sandbox?: SandboxSeam
+  /** The Host was asked to leave its background jobs running when a session closes. */
+  keepJobsOnClose?: boolean
   /**
    * Connects the refinement tools to Core's managed refinement, supplied only where the release
    * grants it: the plugin hands over its planner and gets each session's runs, found by session key

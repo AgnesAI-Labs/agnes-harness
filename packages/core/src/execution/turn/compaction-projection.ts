@@ -17,10 +17,9 @@ import {
   HOOK_CONTEXT_PREFIX,
   remintRequestWithMaxTokens,
   SKILL_LOADED_PREFIX,
-  TURN_TIME_PREFIX,
 } from '../../request/derive.js'
 import { renderDurableSections } from '../../request/durable-context.js'
-import { wrapNoteData } from '../../request/envelope.js'
+import { omitsEnvelope, wrapNoteData } from '../../request/envelope.js'
 import { experienceNotes, experienceStamp, messageText, stampChanged } from '../../request/experience.js'
 import { historyLocationNote } from '../../request/history-locations.js'
 import { checkRequestBytes, fundedOutputLimit, primaryOutputLimit } from '../../request/model-limits.js'
@@ -40,6 +39,7 @@ import { identityContext, identityRequest, type SessionImpl } from '../../step/s
 import { activeSessionRules, prepareSessionRules } from '../../step/session-rules.js'
 import { restoreToolArgumentRecovery } from '../../step/tool-argument-recovery.js'
 import { turnView } from '../../step/turn-view.js'
+import { turnImagePolicy } from './image-policy.js'
 import {
   assembleRequestPrefix,
   estimateTokens,
@@ -337,6 +337,7 @@ export async function freezePrimary(
   const { preloaded, memoryRevision } = prefix
   const input: DeriveInput = {
     kind: 'turn',
+    plainUntrusted: omitsEnvelope(s.preset),
     history: p.history,
     surface,
     merged: structuredClone(prefix.merged),
@@ -347,23 +348,23 @@ export async function freezePrimary(
     nonce: t.nonce,
     envelopeCache: s.envelopeCache,
     envelopeNonceFor: (seq) => s.envelopeNonceFor(seq),
-    inlineImages: {
+    inlineImages: await turnImagePolicy(s, t, {
       model: inlineImageModel,
-      fitOptionalToolImages: attempt === 0,
-      frozenInline: attempt > 0 && t.lastHeader?.inlineToolImages !== undefined,
-      selectedImageIndices: imageIndices,
-      ...(requiredImageSeqs ? { requiredImageSeqs } : {}),
-      canRead: !!runtime && offered.some((d) => d.name === 'read'),
-    },
+      slot: 'primary',
+      attempt,
+      offered,
+      requiredImageSeqs,
+      imageIndices,
+    }),
     toolCalls: p.budget!.calls,
     producers: await surfaceProducers(s, surface),
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
     ...(media?.requestMedia ? { media: media.requestMedia, mediaSessionKey: s.key } : {}),
-    ...(time ? { requestNotes: [{ prefix: TURN_TIME_PREFIX, text: time }] } : {}),
     notes: [
       { prefix: HOOK_CONTEXT_PREFIX, text: prefix.additionalContext, dedup: { kind: 'latest' } },
       ...(progress ? [progress] : []),
+      time,
       ...(preloaded
         ? [
             {
@@ -553,7 +554,13 @@ export async function measureProjection(
   minimum = false,
 ) {
   const { p, selected } = issued
-  const content = structuredBlocks(p.history, p.stamps.baseUpto, summary, s.turn!.nonce)
+  const content = structuredBlocks(
+    p.history,
+    p.stamps.baseUpto,
+    summary,
+    s.turn!.nonce,
+    omitsEnvelope(s.preset),
+  )
   const visible = await countContent(s, p, 'primary', content)
   // The minimum and independent replacements must fit the planner's allowance.
   // After a funded threshold request, evaluate the finished summary or Core's

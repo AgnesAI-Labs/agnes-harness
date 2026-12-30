@@ -75,15 +75,20 @@ describe('model.json', () => {
   })
   it('ContractStamp keys are a subset of RequestHeader keys', () => {
     const sess = JSON.parse(readFileSync(new URL('../schema/session-v1.json', import.meta.url), 'utf8')) as {
-      $defs: { RequestHeader: { properties: Record<string, unknown> } }
+      $defs: Record<'RequestHeader' | 'RequestSent', { properties: Record<string, unknown> }>
     }
     const m = JSON.parse(readFileSync(new URL('../schema/model.json', import.meta.url), 'utf8')) as {
       $defs: { ContractStamp: { properties: Record<string, unknown> } }
     }
     const header = new Set(Object.keys(sess.$defs.RequestHeader.properties))
-    // The passive local capture ID is excluded from the contract-derived request header.
-    expect(m.$defs.ContractStamp.properties).toHaveProperty('requestTraceId')
-    for (const k of Object.keys(m.$defs.ContractStamp.properties).filter((k) => k !== 'requestTraceId'))
+    // The header is written before the request goes out. What is only known once it does, the passive
+    // local capture ID and the text the wire format added, is on the sent row and not on the header.
+    const onlySent = ['requestTraceId', 'wireText']
+    for (const k of onlySent) {
+      expect(m.$defs.ContractStamp.properties).toHaveProperty(k)
+      expect(sess.$defs.RequestSent.properties).toHaveProperty(k)
+    }
+    for (const k of Object.keys(m.$defs.ContractStamp.properties).filter((k) => !onlySent.includes(k)))
       expect(header.has(k), k).toBe(true)
   })
   it('validates the new ContractManifest', () => {

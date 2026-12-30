@@ -193,6 +193,7 @@ describe('child completion notice', () => {
     async (timing) => {
       const storage = new MemoryStorage()
       const k = kernel(storage)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
       try {
         const parent = await k.session('parent', sessionOpts)
         await parent.enqueue('next-turn', {
@@ -232,8 +233,15 @@ describe('child completion notice', () => {
           await captured
           await move(state)
         }
+        if (state === 'waiting_approval') {
+          await vi.advanceTimersByTimeAsync(499)
+          expect(await Promise.race([gate, 'waiting'])).toBe('waiting')
+          await vi.advanceTimersByTimeAsync(251)
+        }
         expect(await gate).toBe(timing === 'collected' ? 'none' : 'claimed')
-        expect(await waitForChildHandoff(parent)).toBe('none')
+        const again = waitForChildHandoff(parent)
+        await vi.advanceTimersByTimeAsync(750)
+        expect(await again).toBe('none')
         const rows = await parent.scan({ type: 'user/message', limit: 10 })
         const notices = rows.filter(
           (row) => (row.data as { system?: SystemInput }).system?.type === 'child-state',
@@ -251,6 +259,84 @@ describe('child completion notice', () => {
             },
           })
       } finally {
+        vi.useRealTimers()
+        await k.close()
+      }
+    },
+  )
+
+  // Every tool call that needs a decision parks the child, also when the policy answers by itself. Time
+  // is faked: a case that ends without advancing it did not wait for the parked child.
+  it.each(['answered', 'finishes', 'sibling', 'abort'] as const)(
+    'does not report a child as waiting for approval before it stays there (%s)',
+    async (then) => {
+      const storage = new MemoryStorage()
+      const k = kernel(storage)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+      try {
+        const parent = await k.session('parent', sessionOpts)
+        await parent.enqueue('next-turn', {
+          actor: { ...actor, attrs: { ...actor.attrs, interaction: 'unattended' } },
+          content: [{ type: 'text', text: 'join child' }],
+        })
+        await parent.acceptInput()
+        const spawn = (parentEffectId: string) =>
+          parent.d.children.create({
+            parent: parent.key,
+            cwd: '/w',
+            input: 'work',
+            resident: true,
+            parentEffectId,
+          })
+        const child = await spawn('bg')
+        const sibling = then === 'sibling' ? await spawn('other') : undefined
+        const store = requireChildControl(storage)
+        const move = async (state: 'running' | 'waiting_approval' | 'paused') => {
+          const row = (await store.lookupByKey(child.key))!
+          expect(await store.casState(child.key, row.stateRevision, state)).toBe(true)
+        }
+        await move('running')
+        await move('waiting_approval')
+        const gate = waitForChildHandoff(parent)
+        await vi.advanceTimersByTimeAsync(sibling ? 200 : 400)
+        const reported = async () =>
+          (await parent.scan({ type: 'user/message', limit: 10 }))
+            .map((row) => (row.data as { system?: SystemInput }).system)
+            .flatMap((system) => (system ? [[system.type, system.data]] : []))
+        expect(await reported()).toEqual([])
+        if (then === 'answered') {
+          for (let call = 0; call < 3; call++) {
+            await move('running')
+            await vi.advanceTimersByTimeAsync(100)
+            await move('waiting_approval')
+            await vi.advanceTimersByTimeAsync(400)
+          }
+          await move('running')
+          await vi.advanceTimersByTimeAsync(1_000)
+          expect(await reported()).toEqual([])
+          await move('paused')
+          await vi.advanceTimersByTimeAsync(250)
+        } else if (then === 'finishes') {
+          await move('running')
+          await child.run('work')
+        } else if (sibling) {
+          // While another child is open, a result is held 150 ms so that several can arrive together.
+          const run = sibling.run('work')
+          await vi.advanceTimersByTimeAsync(150)
+          await run
+        } else parent.ac.abort()
+        expect(await gate).toBe(then === 'abort' ? 'aborted' : 'claimed')
+        const expected = {
+          answered: [['child-state', expect.objectContaining({ childKey: child.key, state: 'paused' })]],
+          finishes: [
+            ['child-completed', expect.objectContaining({ childKey: child.key, result: 'child says hi' })],
+          ],
+          sibling: [['child-completed', expect.objectContaining({ result: 'child says hi' })]],
+          abort: [],
+        }
+        expect(await reported()).toEqual(expected[then])
+      } finally {
+        vi.useRealTimers()
         await k.close()
       }
     },

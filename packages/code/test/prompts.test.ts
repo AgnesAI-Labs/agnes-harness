@@ -28,7 +28,11 @@ describe('prompt section order table', () => {
       ['mcp:readiness', 118],
       ['mcp:tool-review', 119],
       ['agents-md', 120],
+      ['tools-direct', 124],
+      ['jobs:container-limits', 126],
+      ['jobs:oom', 127],
       ['coding-doctrine', 130],
+      ['delivery-check', 135],
       ['code-doctrine', 140],
       ['tools:sdk', 150],
       ['skills', 160],
@@ -59,6 +63,8 @@ describe('prompt section order table', () => {
       'mcp:readiness',
       'mcp:tool-review',
       'agents-md',
+      'jobs:container-limits',
+      'jobs:oom',
       'skills',
       'plan-mode',
       'persistent-goal',
@@ -69,7 +75,9 @@ describe('prompt section order table', () => {
       'persona',
       'environment',
       'tools-available',
+      'tools-direct',
       'coding-doctrine',
+      'delivery-check',
       'code-doctrine',
       'tools:sdk',
       'channel-style',
@@ -80,7 +88,7 @@ describe('prompt section order table', () => {
 
   it('marks which sections this package ships as files', () => {
     const files = PROMPT_SECTIONS.filter((s) => s.source === 'file').map((s) => s.id)
-    expect(files).toEqual(['persona', 'coding-doctrine', 'code-doctrine', 'channel-style'])
+    expect(files).toEqual(['persona', 'coding-doctrine', 'delivery-check', 'code-doctrine', 'channel-style'])
   })
 
   // Which shipped file serves which registered section. Most sections are one file, but a dynamic
@@ -90,9 +98,11 @@ describe('prompt section order table', () => {
     'channel-style.md': 'channel-style',
     'code-doctrine.md': 'code-doctrine',
     'coding-doctrine.md': 'coding-doctrine',
+    'delivery-check.md': 'delivery-check',
     'environment.md': 'environment',
     'environment-powershell.md': 'environment',
     'persona.md': 'persona',
+    'tools-direct.md': 'tools-direct',
   }
   // Loaded directly by renderTools() (code-mode/environment.ts), not registered in PROMPT_SECTIONS:
   // the renderer selects the available/none variant for the tools-available section.
@@ -157,6 +167,8 @@ const PROMPT_TEXT: Record<string, string> = {
     '- Check the exit status of every shell result; investigate failures before moving on.',
     '- Create or edit deliverable files only when the user explicitly requests file output or workspace edits, or when the channel requires a file for artifact delivery. Resolve relative paths against the cwd in the latest runtime context. A leading `/` denotes an absolute operating-system path. Use a different destination only when the user explicitly requests it.',
   ].join('\n'),
+  'delivery-check':
+    'When the request asks you to create or change files: before the final reply, read the original request again and note every form it writes out literally: commands, names, paths, formats and exact strings. Open each file you are delivering and compare it with those forms character for character; a run that succeeds does not show that the form matches. Take the forms from the request itself, not from a check or pattern you wrote earlier. Where the request writes a form out, the deliverable uses exactly that form: another spelling that behaves the same is still a difference, and what is written wins over what is equivalent. Reuse relevant evidence obtained after the last change. Fix every difference, run your checks again, then reply.',
   'environment-powershell':
     "Run shell commands directly in the Host-selected PowerShell interpreter. Do not wrap them in another powershell/pwsh -Command. Use curl.exe when you need native curl, and PowerShell here-strings for multiline text. Use -Encoding utf8 for text file reads and writes. Follow the measured interpreter version: Windows PowerShell 5.1 does not support && or ||. Python commands receive UTF-8 and unbuffered output defaults. A timeout alone does not identify its cause; inspect captured output and current state before retrying. Never print a secret's value; check only whether it is set.",
   environment: [
@@ -191,6 +203,11 @@ const PROMPT_TEXT: Record<string, string> = {
   ].join('\n'),
   'tools-available': [
     'Use only tools offered in this request. When a capability is missing, use tool_search if offered, then tool_describe to load a matching deferred tool for subsequent requests. If the first search is inconclusive, try at most one more query with different keywords specific to the action. For plugin or Skill authoring, search for the version-matched authoring guide first, then describe the tools it recommends. Discovery grants no execution permission. If the capability is unavailable or still undiscovered, stop searching for it. Explain what is missing and complete independent parts of the request. Do not guess tool names or search past sessions for a capability. Filesystem, command and network access require the corresponding tools.',
+    '',
+    'One response can carry several tool calls. Put independent calls, such as reads, searches and status checks, in the same response: read-only calls run together, and the rest run in the order given. Join dependent shell steps that need no inspection in between into one command (`&&` or a short script). Use a separate response only when the next step depends on reading a result.',
+  ].join('\n'),
+  'tools-direct': [
+    'Use only tools offered in this request. If a capability is unavailable, explain what is missing and complete independent parts of the request. Do not guess tool names or search past sessions for a capability. Filesystem, command and network access require the corresponding tools.',
     '',
     'One response can carry several tool calls. Put independent calls, such as reads, searches and status checks, in the same response: read-only calls run together, and the rest run in the order given. Join dependent shell steps that need no inspection in between into one command (`&&` or a short script). Use a separate response only when the next step depends on reading a result.',
   ].join('\n'),
@@ -372,6 +389,21 @@ it('composes deployment persona around plugin sections and makes full replacemen
   )
   expect(customized[0]?.text).toBe('opening')
   expect(customized.slice(-2).map((section) => section.text)).toEqual(['closing', 'concise'])
+  // A fixed tool list has no Skill or session search tools, so their built-in guides go; others stay.
+  const direct = { id: 'tools-direct', order: 124, source: '@agnes/code', text: loadPrompt('tools-direct') }
+  const skills = { id: 'skills', order: 160, source: 'agnes/skills', text: 'call skill_read' }
+  const history = {
+    id: 'session-query',
+    order: 168,
+    source: 'agnes/session-query',
+    text: 'use session_search',
+  }
+  const custom = { ...skills, source: 'custom', text: 'deployment instructions' }
+  expect(defaultSystemPrompt.compose({}, [skills, history])).toEqual([skills, history])
+  expect(defaultSystemPrompt.compose({}, [direct, skills, history])).toEqual([direct])
+  expect(defaultSystemPrompt.compose({}, [direct, custom])).toEqual([direct, custom])
+  const renamed = { ...direct, source: 'custom' }
+  expect(defaultSystemPrompt.compose({}, [renamed, skills, history])).toEqual([renamed, skills, history])
   expect(defaultSystemPrompt.compose({ fullOverride: 'business persona' }, defaults)).toEqual([
     { id: 'deployment:full-override', order: 100, source: 'profile:system-prompt', text: 'business persona' },
   ])

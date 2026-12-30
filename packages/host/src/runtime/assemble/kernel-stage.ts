@@ -254,6 +254,7 @@ export async function createKernel(
   const { proc, presets, providerStage, operations, runtimeTarget, skillState } = input
   const { discoveredResources, extensionLeases } = input
   const { adapters } = proc
+  const platform = adapters.platform.snapshot()
   const { models, view } = providerStage
   const { pluginTree, bindRuntimeSession } = runtimeTarget
   // 8 kernel - the repository's single Kernel.create call site
@@ -382,6 +383,10 @@ export async function createKernel(
       }),
     clock,
     agnesVersion: deps.agnesVersion ?? '0.0.0',
+    build: {
+      ...(deps.buildCommit ? { commit: deps.buildCommit } : {}),
+      platform: { os: platform.os, arch: platform.arch },
+    },
     sessionPrincipal,
     hookLeaseFor: (source) =>
       source === 'agnes/observability'
@@ -399,6 +404,7 @@ export async function createKernel(
     ...(skillState.promptPreloader ? { runtimePromptPreloader: skillState.promptPreloader } : {}),
     workspacePublication: publicationDispatch,
     approvalGrants: input.approvalGrants,
+    ...(deps.allowBulkDelete ? { allowBulkDelete: true as const } : {}),
     // A spawned child's run is its own turn: activation waits for it, and one started while an
     // activation holds the gate queues behind it.
     detachedChildRun: async (run) => (await activationBarrier.enqueue('turn').start()).run(run),

@@ -152,9 +152,14 @@ it.skipIf(process.platform === 'win32').each(['separate', 'merged', 'slow'])(
           .split('\n')
           .map((line) => JSON.parse(line))
         expect(frames.at(-1)).toMatchObject({ v: 'agnes-cli-result/v1', exitCode: 0 })
+        // The whole ledger of the session, from the row that says what ran.
+        expect(frames[0].event).toMatchObject({
+          type: 'session/start',
+          data: { preset: 'standard', platform: { os: process.platform } },
+        })
         const sequences = frames.slice(0, -1).map((frame) => frame.event.seq)
         expect(sequences.length).toBeGreaterThan(1)
-        expect(sequences).toEqual(sequences.map((_, i) => sequences[0] + i))
+        expect(sequences).toEqual(sequences.map((_, i) => i + 1))
         expect(frames.at(-2)?.event.type).toBe('turn/end')
       }
     } finally {

@@ -221,7 +221,7 @@ class SessionWorkRegistry {
       for (const row of rows) {
         if ((row.lane ?? 'main') !== session.lane) continue
         const title = readSessionTitle(row)
-        if (title?.status === 'generated') generated = true
+        if (title?.status === 'generated' && !title.fromPrompt) generated = true
         if (row.type === 'turn/start') {
           const turn = (row.data as { turn: number }).turn
           const override = rows.find(

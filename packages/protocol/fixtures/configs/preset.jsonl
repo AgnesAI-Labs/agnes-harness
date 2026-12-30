@@ -148,3 +148,9 @@
 {"id":"preset-deferred-unknown","kind":"invalid","target":"config","name":"preset","payload":{"name":"custom","deferred":{"unknown":true}},"expect":{"errorCode":-32602}}
 {"id":"preset-invariants-unknown-mode","kind":"invalid","target":"config","name":"preset","payload":{"name":"custom","telemetry":{"invariants":"warn"}},"expect":{"errorCode":-32602}}
 {"id":"preset-recovery-unknown-mode","kind":"invalid","target":"config","name":"preset","payload":{"name":"custom","recovery":{"unknown_child":"ignore"}},"expect":{"errorCode":-32602}}
+{"id":"preset-untrusted-envelope-off","kind":"valid","target":"config","name":"preset","payload":{"name":"custom","model":{"untrusted_envelope":false}}}
+{"id":"preset-untrusted-envelope-on","kind":"invalid","target":"config","name":"preset","payload":{"name":"custom","model":{"untrusted_envelope":true}},"expect":{"errorCode":-32602}}
+{"id":"preset-unattended-result","kind":"valid","target":"config","name":"preset","payload":{"name":"custom","model":{"unattended":"result"}}}
+{"id":"preset-unattended-unknown","kind":"invalid","target":"config","name":"preset","payload":{"name":"custom","model":{"unattended":"full"}},"expect":{"errorCode":-32602}}
+{"id":"preset-edit-echo-on","kind":"valid","target":"config","name":"preset","payload":{"name":"custom","tools":{"edit_echo":true}}}
+{"id":"preset-edit-echo-text","kind":"invalid","target":"config","name":"preset","payload":{"name":"custom","tools":{"edit_echo":"always"}},"expect":{"errorCode":-32602}}

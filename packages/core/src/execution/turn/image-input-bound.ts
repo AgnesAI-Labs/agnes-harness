@@ -1,5 +1,9 @@
 import { withTimeout } from '@agnes/core-effects/effects/wrap'
-import type { RequestHeader as RequestHeaderData, RequestBody as WireBody } from '@agnes/protocol'
+import type {
+  ModelRecord,
+  RequestHeader as RequestHeaderData,
+  RequestBody as WireBody,
+} from '@agnes/protocol'
 import { inputBound } from '../../request/model-limits.js'
 import {
   attemptProviderCount,
@@ -51,6 +55,25 @@ export function wireImageCount(wire: WireBody): number {
   return count
 }
 
+/** Input of the server's own chat template, which can turn it into any amount of text. */
+const TEMPLATE_INPUT = new Set(['chatTemplateKwargs', 'chatTemplateArgs'])
+
+/**
+ * Upper bound of what thinking and compatibility settings add when the adapter renders the wire:
+ * their own bytes, the names of the fields, and the framing some settings add to messages and tools.
+ * A token covers at least one byte. The allowances are those of the adapter's local bound.
+ */
+function settingsBound(wire: WireBody, record: ModelRecord | undefined, images: number): number {
+  const declared = [record?.compat, record?.thinkingLevelMap].filter((v) => Object.keys(v ?? {}).length > 0)
+  const thinking = wire.sampling?.thinking !== undefined && wire.sampling.thinking !== 'off'
+  if (!thinking && !declared.length) return 0
+  return (
+    Buffer.byteLength(JSON.stringify(declared)) +
+    1024 +
+    128 * (wire.messages.length + wire.tools.length + images)
+  )
+}
+
 export async function fallbackImageInputTokens(
   s: SessionImpl,
   wire: WireBody,
@@ -67,9 +90,7 @@ export async function fallbackImageInputTokens(
     (priced && !record) ||
     wire.contractId !== null ||
     record?.contract_id != null ||
-    Object.keys(record?.compat ?? {}).length > 0 ||
-    Object.keys(record?.thinkingLevelMap ?? {}).length > 0 ||
-    (wire.sampling?.thinking !== undefined && wire.sampling.thinking !== 'off') ||
+    Object.keys(record?.compat ?? {}).some((key) => TEMPLATE_INPUT.has(key)) ||
     Object.entries(record?.samplingParams ?? {}).some(
       ([key, value]) =>
         !Number.isFinite(value) ||
@@ -89,7 +110,7 @@ export async function fallbackImageInputTokens(
       Number.isSafeInteger(bound.imageCount) &&
       Number.isSafeInteger(bound.tokens) &&
       bound.tokens > 0
-      ? bound.tokens
+      ? bound.tokens + settingsBound(wire, record, imageCount)
       : null
   } catch (error) {
     await s.diag('budget-recount', {

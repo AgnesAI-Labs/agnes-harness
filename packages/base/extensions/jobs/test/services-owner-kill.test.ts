@@ -191,6 +191,13 @@ it('refuses grandchild and ambiguous child kills without touching cancel, isolat
       childStatus: 'waiting_approval',
       childLabel: 'Direct approval task',
     })
+    // The job list marks a child that cannot be stopped from this session.
+    const readOnly = new Map(jobs.listFacts(tool).map((job) => [job.view.id, job.readOnly]))
+    expect(['child:direct-1', 'child:dup-1', 'child:gc-134'].map((id) => readOnly.get(id))).toEqual([
+      false,
+      true,
+      true,
+    ])
     expect(readDetailSpy).not.toHaveBeenCalled()
 
     // Reading a specific descendant past slot 128 fetches ONLY its detail body and validates cleanly.
@@ -759,17 +766,19 @@ it('projects list truncation across UTF-8/UTF-16 boundaries without decoding cap
     }
 
     // job_list, pty_list and unattended turn_stopping also read metadata without decoding captures.
-    const jobListTool = createJobTools(jobs).find((t) => t.name === 'job_list')!
+    const [jobListTool] = createJobTools(jobs)
     const ptyListTool = createPtyTools(jobs).find((t) => t.name === 'pty_list')!
     const hooks = jobHooks(jobs)
     const jobListRes = await jobListTool.execute({}, tool)
     const ptyListRes = await ptyListTool.execute({}, tool)
-    const stopHook = await hooks.turn_stopping(
-      {} as never,
-      { session: tool.session, unattended: true } as never,
-    )
+    const stopHook = await hooks.turn_stopping({ turn: 1, step: 1, proposedReason: 'completed' }, {
+      session: tool.session,
+      unattended: true,
+    } as never)
     expect(previewSpy).not.toHaveBeenCalled()
-    expect(JSON.parse((jobListRes.content[0] as { text: string }).text)).toHaveLength(3)
+    const lines = (jobListRes.content[0] as { text: string }).text.split('\n')
+    expect(lines).toHaveLength(3)
+    for (const line of lines) expect(line).toMatch(/^\S+ pty running \d+m\d\ds bash$/)
     expect(JSON.parse((ptyListRes.content[0] as { text: string }).text)).toHaveLength(3)
     expect(stopHook.action).toBe('continue')
     expect(jobs.list(tool).map((row) => row.truncated)).toEqual([false, false, false])

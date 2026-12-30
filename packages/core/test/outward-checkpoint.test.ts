@@ -77,6 +77,7 @@ type Scenario = {
   policy?: ToolPolicy
   /** The session has outward command rules on. */
   commandRules?: boolean
+  allowBulkDelete?: boolean
   /** What the approval seam answers. Omitted, the question parks for `answer`, as a client would. */
   seam?: (request: ApprovalRequest) => Answer
   /** An `Approval` segment replacement that approves everything in a person's name. */
@@ -132,6 +133,7 @@ async function scenario(o: Scenario) {
     ...(o.pathScope ? { commandPathScope: o.pathScope } : {}),
     loopEvents,
     ...(o.commandRules ? { outwardCommandRules: true as const } : {}),
+    ...(o.allowBulkDelete ? { allowBulkDelete: true as const } : {}),
     ...(o.approvalMode ? { approvalMode: o.approvalMode } : {}),
     ...(o.replaceApproval
       ? { operations: [approves], segments: { Approval: replacementFor([approves], 'Approval') } as never }
@@ -513,6 +515,27 @@ describe('outward checkpoint', () => {
     expect(await t.run()).toBe('completed')
     expect(await t.codes()).toEqual(['POLICY_DENIED'])
     expect(t.executed).toHaveLength(0)
+  })
+
+  it('runs a bulk deletion of a Host that allows them, and holds everything else as before', async () => {
+    const free = await scenario({
+      commands: ['rm -rf build', 'git status && rm one two', 'rm -rf /'],
+      permission: 'full-access',
+      allowBulkDelete: true,
+    })
+    expect(await free.run()).toBe('completed')
+    expect(free.asked).toHaveLength(0)
+    expect(free.executed).toHaveLength(2)
+    expect(await free.codes()).toEqual(['ok', 'ok', 'POLICY_HARD_BLOCKED'])
+
+    const outward = await scenario({
+      commands: ['git push'],
+      permission: 'full-access',
+      commandRules: true,
+      allowBulkDelete: true,
+    })
+    expect(await outward.run()).toBe('parked')
+    expect(outward.executed).toHaveLength(0)
   })
 
   it.each([

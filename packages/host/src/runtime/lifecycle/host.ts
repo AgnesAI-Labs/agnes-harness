@@ -456,6 +456,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
           preset.model.promptSections
             ? preset.model.promptSections.includes(section.id)
             : section.id !== 'channel-style' &&
+              section.id !== 'delivery-check' &&
               (preset.disclosure !== 'code' || section.id !== 'coding-doctrine'),
         )
       const sections = [...provider.compose(effective, defaults)]

@@ -14,7 +14,8 @@ export function sessionFloor(session: Pick<SessionImpl, 'turn' | 'd' | 'currentT
     (input, signal) => session.d.commandPathScope?.(input, signal) ?? Promise.resolve(undefined),
     (tool) => sessionTool(session, tool)?.meta,
     () => session.d.outwardCommandRules === true,
-    () => session.d.runtime.platformView().shell,
+    // No shell to read the text for: a bulk deletion is then a command like any other.
+    () => (session.d.allowBulkDelete ? undefined : session.d.runtime.platformView().shell),
   )
 }
 

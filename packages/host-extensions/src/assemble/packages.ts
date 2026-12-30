@@ -11,6 +11,7 @@ import {
 import { HostError, type HostErrorCode } from '@agnes/host-common/errors'
 import type { Lockfile } from '@agnes/host-common/packages/lockfile'
 import { packageDir } from '@agnes/host-common/packages/sources'
+import { isWorkspacePackage, refuseWorkspacePresets } from '@agnes/host-common/presets/admission'
 import type { PresetDoc } from '@agnes/host-common/presets/types'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import {
@@ -125,6 +126,8 @@ export async function loadRuntimePackage(
     if (!loaded.length) return undefined
     throw new Error('runtime plugin loader did not return a module namespace')
   }
+  if (isWorkspacePackage(source.snapshot.source))
+    refuseWorkspacePresets(readPresetsExport(source.snapshot.packageId, namespace))
   if (!loaded.length) {
     const presets = readPresetsExport(source.snapshot.packageId, namespace as Record<string, unknown>)
     const module: PackageModule = {

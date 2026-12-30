@@ -141,10 +141,11 @@ export function structuredBlocks(
   throughSeq: number,
   summary: StructuredSummaryV1,
   nonce: string,
+  plain = false,
 ): { type: 'text'; text: string }[] {
   let region = 0
   const wrap = (text: string, untrusted: boolean) =>
-    untrusted ? wrapNoteData(nonce, text, region++) : sanitize(text)
+    untrusted ? wrapNoteData(nonce, text, region++, plain) : sanitize(text)
   const zh = /^zh(?:-|$)/i.test(summary.language)
   const output: string[] = []
   const byId = new Map(summary.sourceBlocks.map((b) => [b.id, b]))

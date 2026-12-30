@@ -5,6 +5,8 @@ export type ToolImagePolicy = Readonly<{
   highResolution: boolean
   capture: Readonly<{ maxImageDimension: number; maxBytesPerImage: number; maxImagesPerModelRequest: number }>
   maxInspections: number
+  /** Budget of a request whose newest images come from a tool other than read. */
+  nonRead: Readonly<{ maxImages: number; maxPixels: number }>
 }>
 
 /** CLI and child sessions have a narrower reader than projected root sessions. */

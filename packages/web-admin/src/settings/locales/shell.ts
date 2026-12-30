@@ -95,7 +95,7 @@ export const shellCatalog: LocaleCatalog = {
     'choice.minimal': 'Minimal tools',
     'choice.ptc': 'Programmatic tools',
     'choiceHelp.standard': 'Every tool the permission allows',
-    'choiceHelp.minimal': 'Read tools only',
+    'choiceHelp.minimal': 'Files and commands; no web, plugins or subagents',
     'choiceHelp.ptc': 'Tools are called from code the model writes',
 
     navigation: 'Runtime settings',
@@ -290,7 +290,7 @@ export const shellCatalog: LocaleCatalog = {
     'choice.minimal': '最小工具集',
     'choice.ptc': '编程工具集',
     'choiceHelp.standard': '提供权限允许的全部工具',
-    'choiceHelp.minimal': '只暴露读类工具',
+    'choiceHelp.minimal': '按权限读写文件、运行命令和管理后台任务，不含网页工具、插件和子智能体',
     'choiceHelp.ptc': '模型编写代码来调用工具',
 
     navigation: '运行时设置',

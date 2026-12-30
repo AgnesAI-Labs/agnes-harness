@@ -53,6 +53,20 @@ describe('unattended run policy', () => {
     expect(policy).toContain('search session history for a workaround')
   })
 
+  it('names the discovery tools only to a session that offers them', () => {
+    const without = unattendedNote(undefined, false, false)
+    expect(without).toContain('stop and report the missing capability.\n')
+    expect(without).not.toMatch(/tool_search|tool_describe|search session history/)
+    // Everything else in the note stays word for word.
+    expect(without).toBe(
+      note.replace(
+        ' Do not repeatedly call tool_search or tool_describe or search session history for a workaround.',
+        '',
+      ),
+    )
+    expect(unattendedNote(undefined, false, true)).toBe(note)
+  })
+
   it('places the stop conditions before completion of clear, reversible work', () => {
     expect(policy).toContain('request is unambiguous')
     expect(policy).toContain('target is clear when it is explicit')

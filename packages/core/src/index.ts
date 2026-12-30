@@ -438,6 +438,7 @@ export type { ContractRef, DeriveInput, DeriveOutput, RequestHeaderData } from '
 export { deriveRequest, headerEquals, sanitize, wrapUntrusted } from './request/derive.js'
 export type { EnvelopeCache } from './request/envelope-cache.js'
 export { createEnvelopeCache } from './request/envelope-cache.js'
+export { imageTokenBound } from './request/image-tokens.js'
 // Only the branded type and its predicate. The minting function and the unbranded body type stay
 // inside the package on purpose: exporting the body type would hand every consumer the ingredient
 // brand exists to withhold, which is the ability to present a request that was never derived.
@@ -478,7 +479,7 @@ export {
   stopGate,
 } from './step/gate.js'
 export type { EnqueueMsg } from './step/inbox.js'
-export { claimFrom, inboxEvent, isUnattendedRefuse } from './step/inbox.js'
+export { claimFrom, inboxEvent, isUnattendedRefuse, unattendedTrigger } from './step/inbox.js'
 export { estimateTokens } from './step/inference.js'
 export { modelAllowsTool } from './step/model-tools.js'
 export type { PreviewDelta, PreviewSnapshot } from './step/preview.js'

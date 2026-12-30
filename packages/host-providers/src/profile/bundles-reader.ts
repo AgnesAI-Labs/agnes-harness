@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { isWorkspacePackage, refuseWorkspacePresets } from '@agnes/host-common/presets/admission'
 import { type BundleCatalog, parsePackageBundles } from '@agnes/host-common/profile/composition'
 import {
   type BundleMainSkill,
@@ -38,6 +39,7 @@ function sameSharedTools(
 function readPackageBundleEntry(
   packageId: string,
   file: string,
+  source: { type: string; ref: string } | undefined,
   sealedSharedTools: readonly string[] | undefined,
   catalog: Record<string, BundleCatalog[string]>,
   sharedTools: Record<string, readonly string[]>,
@@ -47,6 +49,8 @@ function readPackageBundleEntry(
   }
   const agnes = pkg && typeof pkg === 'object' && !Array.isArray(pkg) ? pkg.agnes : undefined
   const parsedBundles = parsePackageBundles(packageId, agnes?.bundles)
+  if (isWorkspacePackage(source))
+    for (const entry of Object.values(parsedBundles)) refuseWorkspacePresets(entry.document.presets)
   const cache = new Map<string, BundleMainSkill>()
   const load = (name: string) => {
     const existing = cache.get(name)
@@ -106,7 +110,7 @@ export function readInstalledBundleCatalog(
     const file = join(packageDir(dataDir, profile, id), 'package.json')
     if (!existsSync(file)) continue
     verify(id, entry)
-    readPackageBundleEntry(id, file, entry.sharedTools, catalog, sharedTools)
+    readPackageBundleEntry(id, file, entry.source, entry.sharedTools, catalog, sharedTools)
   }
   return Object.freeze({
     bundles: Object.freeze(catalog),
@@ -133,7 +137,7 @@ export async function readInstalledBundleCatalogAsync(
     const file = join(packageDir(dataDir, profile, id), 'package.json')
     if (!existsSync(file)) continue
     await verify(id, entry)
-    readPackageBundleEntry(id, file, entry.sharedTools, catalog, sharedTools)
+    readPackageBundleEntry(id, file, entry.source, entry.sharedTools, catalog, sharedTools)
   }
   return Object.freeze({
     bundles: Object.freeze(catalog),
@@ -166,6 +170,7 @@ export async function readRuntimeBundleCatalog(
     readPackageBundleEntry(
       snapshot.packageId,
       join(snapshot.directory, 'package.json'),
+      snapshot.source,
       snapshot.sharedTools,
       catalog,
       sharedTools,

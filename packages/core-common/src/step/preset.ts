@@ -31,6 +31,10 @@ export type PresetView = {
     retry: { maxAttempts: number; baseDelayMs: number }
     timeoutMs: number
     maxTokens?: number
+    /** `false` sends outside text without the untrusted envelope. Which rows are untrusted is unchanged. */
+    untrustedEnvelope?: false
+    /** `result` asks a run nobody attends for its result only. An attended turn is unchanged. */
+    unattended?: 'result'
   }
   budget: {
     preflight: 'count' | 'estimate'
@@ -64,6 +68,8 @@ export type PresetView = {
     outputMaxBytes: number
     collapseRepeatedOutput: boolean
     logicalChanges?: boolean
+    /** Show the changed lines in the result of a successful edit. */
+    editEcho?: true
   }
   verifier: { timeoutMs: number; defaultTier: 0 | 1 | 2 }
   repair: { timeoutMs: number }
@@ -209,6 +215,8 @@ export function readPreset(raw: Record<string, unknown>, name: string): PresetVi
       ...(get(raw, 'model.max_tokens') === undefined
         ? {}
         : { maxTokens: pick<number>(raw, 'model.max_tokens', 1) }),
+      ...(get(raw, 'model.untrusted_envelope') === false ? { untrustedEnvelope: false as const } : {}),
+      ...(get(raw, 'model.unattended') === 'result' ? { unattended: 'result' as const } : {}),
     },
     budget: {
       preflight: pick(raw, 'budget.preflight', d.budget.preflight),
@@ -244,6 +252,7 @@ export function readPreset(raw: Record<string, unknown>, name: string): PresetVi
       outputMaxBytes: pick(raw, 'tools.output_max_bytes', d.tools.outputMaxBytes),
       collapseRepeatedOutput: pick(raw, 'tools.collapse_repeated_output', d.tools.collapseRepeatedOutput),
       logicalChanges: pick(raw, 'tools.logical_changes', false),
+      ...(get(raw, 'tools.edit_echo') === true ? { editEcho: true as const } : {}),
     },
     verifier: {
       timeoutMs: pick(raw, 'verifier.timeout_ms', d.verifier.timeoutMs),

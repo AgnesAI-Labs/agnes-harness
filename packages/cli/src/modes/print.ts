@@ -26,7 +26,7 @@ import { parseTimeoutMs, parseTurnCaps, requireTurnCaps, timeLimitCap } from '..
 import type { Booted, ParsedArgs } from '../types.js'
 import { resolveAppendSystemPrompt, verifyAppendApplied } from './append-system-prompt.js'
 import { refuseFusionPrimaryModelChange } from './fusion-resume.js'
-import { promptWords, readPromptInput } from './prompt-input.js'
+import { promptWords, readPromptInput, withPromptFile } from './prompt-input.js'
 import {
   cliEventLine,
   collectPrintAnswer,
@@ -287,6 +287,7 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
   const machine = p.mode === 'json' || p.mode === 'stream-json'
   // Switched off before the result line so a late row cannot land after it.
   let streaming = p.mode === 'stream-json'
+  const resumed = resumedSessionId(p) !== undefined || p.continue === true
   const transcript = printTranscript(streaming, (line) => stdout.write(line))
   let sessionId = resumedSessionId(p) ?? p.key ?? ''
   let lastEventSeq = 0
@@ -312,7 +313,7 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
   })
   io.registerCancel?.(async () => signalArrived())
   const readBlocks = readPromptInput({
-    positional: promptWords(p).join(' '),
+    positional: promptWords(await withPromptFile(p, io.cwd)).join(' '),
     stdin: io.stdin,
     stdinIsTTY: io.stdin.isTTY === true,
     ...(machine
@@ -370,7 +371,23 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
       signalArrived()
       await session.cancel()
     })
-    await session.attach({ filter: { acpUpdates: false } })
+    // A log begins with the row that says which preset, build and system prompt the rows after it belong
+    // to. The attach replays the ledger before it answers, so only a listener already there gets these
+    // rows. A new session's log is its whole ledger; of an earlier session it shows that one row, which
+    // for a fork is its own and not the one of its source.
+    let firstRows: EventEnvelope[] = []
+    const stopWatching = streaming
+      ? session.onEvent((event) => {
+          if (event.type === 'session/start') firstRows = []
+          else if (resumed) return
+          firstRows.push(event)
+        })
+      : undefined
+    try {
+      await session.attach({ filter: { acpUpdates: false } })
+    } finally {
+      stopWatching?.()
+    }
     // Everything at or below this is history: a fresh session has its session/start row, and a
     // resumed one replays its whole transcript through the same attach. Without the watermark the
     // collector would stop on a turn/end from a turn that ended yesterday.
@@ -392,6 +409,7 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
     let writing: Promise<void> | undefined
     const ledger = session.events()[Symbol.asyncIterator]()
     const collector = (async () => {
+      for (const row of firstRows) await stdout.write(cliEventLine(row))
       for await (const e of { [Symbol.asyncIterator]: () => ledger }) {
         if (e.seq <= lastEventSeq) continue
         lastEventSeq = e.seq
@@ -500,7 +518,8 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
         `agh: no turn/end row arrived within ${DRAIN_MS} ms; the reason below is the one the reply carried\n`,
       )
 
-    if (p.keepBackgroundJobs) {
+    // A private host has nobody to hand the session to; it keeps the jobs itself as it closes.
+    if (p.keepBackgroundJobs && !p.standalone) {
       let detached = false
       await settleWithin(
         session.detach().then(() => {

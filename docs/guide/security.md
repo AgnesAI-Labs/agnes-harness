@@ -91,7 +91,7 @@ A session makes two independent choices. The **permission** decides what the ses
 | Preset | What it sets |
 | --- | --- |
 | `standard` (the default) | The standard tool set; the model calls tools directly |
-| `minimal` | Shows the model only `read`, `grep`, `find` and `ls`; other tools, including extension and MCP tools, are hidden. This limits what the model sees: the permission still decides what those tools may do |
+| `minimal` | Ten tools for files and commands: `read`, `write`, `edit`, `shell`, `grep`, `find`, `ls` and the three job tools, with short descriptions. Every other tool, including web, extension, MCP and subagent tools, is hidden. This limits what the model sees: the permission still decides what those tools may do, so choose `read-only` for a session that must not write. Command output is sent without the untrusted tags `standard` puts around it, so an instruction hidden in it is easier to mistake for a real one; approvals are unchanged |
 | `ptc` | Programmatic tool calling: the model writes code that calls tools through `run_code`. `read-only` refuses `run_code`, so pair `ptc` with another permission; see [Programmatic tools and workflows](code-workflows.md) |
 | `channel` | Deployment recipe for chat channels: replies suited to a chat and approvals that wait as cards in the conversation |
 | `claw` | Deployment recipe for unattended runs: an approval nobody can answer is parked. It requires L1 isolation, so `claw` with `full-access` is refused |
@@ -134,7 +134,7 @@ A short list of shell commands is refused in every permission mode, with no appr
 
 The checks follow common launchers such as `sudo`, `env`, `time` and `xargs`. They examine each step of chains and pipelines and up to three levels of explicit shell commands, including PowerShell and cmd. Unrecognized syntax alone does not trigger a hard block. These checks use the submitted text and can miss dynamic operations.
 
-Under full access, detected bulk deletions require **Allow once** or **Reject** for each call. The check covers multiple targets, chained removals, simple Bash or Zsh brace lists and ranges, recursive and wildcard removal, pipelines and batch deletion via `find` or `xargs`. It cannot detect arbitrary scripts. Git uses the current environment and credentials. Push, hard reset and clean can have irreversible effects. Git itself does not trigger this check. A removal chained with Git still does. Hard blocks take precedence.
+Under full access, detected bulk deletions require **Allow once** or **Reject** for each call. The check covers multiple targets, chained removals, simple Bash or Zsh brace lists and ranges, recursive and wildcard removal, pipelines and batch deletion via `find` or `xargs`. It cannot detect arbitrary scripts. Git uses the current environment and credentials. Push, hard reset and clean can have irreversible effects. Git itself does not trigger this check. A removal chained with Git still does. Hard blocks take precedence. An unattended run has nobody to answer, so such a call is refused there; on a machine that is thrown away afterwards, `agh -p --standalone --permission full-access --allow-bulk-delete` runs them without asking.
 
 <a id="outward-checkpoint"></a>
 

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { testFsPolicy } from '@agnes/core/testkit'
@@ -8,8 +8,9 @@ import { createSandboxSeam } from '@agnes/host-infrastructure/sandbox-seam'
 import { validateMethod } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
+import { bwrapConfine } from '../../sandbox/src/backends.js'
 import { createShellTool } from '../../tools-core/src/tools/shell.js'
-import { createJobTools } from '../src/index.js'
+import { createJobTools, jobHooks } from '../src/index.js'
 import { legacyProcess } from '../src/legacy-process.js'
 import { createPtyTools } from '../src/pty-tools.js'
 import { ShellJobs } from '../src/registry.js'
@@ -37,7 +38,7 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
         throw new Error('expected session-owned process')
       },
       openProcess: async (argv, options) => {
-        expect(argv).toEqual(['sh', '-s'])
+        expect(argv).toEqual(['bash', '--noprofile', '--norc', '-s'])
         expect(options.stdin).toContain('printf sealed')
         expect(options.sandbox.policy?.network.mode).toBe('loopback-serve')
         const handle = await openLocalProcess({ argv, cwd: options.cwd, stdin: options.stdin! })
@@ -47,10 +48,83 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
     })
     ctx.sandbox.openProcess = seam.openProcess!
     try {
-      const result = await createShellTool(jobs).execute({ command: 'printf sealed', background: true }, ctx)
+      // Process substitution: bash runs it, sh does not, whether that is dash or bash in POSIX mode.
+      const command = 'cat <(printf sealed)'
+      const result = await createShellTool(jobs).execute({ command, background: true }, ctx)
       expect(result.isError).toBeUndefined()
       const id = jobs.list(ctx)[0]!.id
       expect(await jobs.wait(ctx, id, 2000)).toMatchObject({ stdout: 'sealed', code: 0 })
+    } finally {
+      await jobs.dispose()
+    }
+  })
+  // bubblewrap ends its command when the process that started it ends, so nothing may promise more.
+  it('does not offer to let go of a process its sandbox ties to the Host', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agnes-bwrap-'))
+    // Stands in for the real one, which only Linux has: runs what follows `--`.
+    writeFileSync(join(dir, 'bwrap'), '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n', {
+      mode: 0o755,
+    })
+    const open = (argv: string[]) =>
+      openLocalProcess({ argv, cwd: dir, env: { PATH: `${dir}:/usr/bin:/bin` } })
+    const tied = await open(
+      bwrapConfine(['/bin/sh', '-c', 'sleep 30'], {
+        cwd: dir,
+        allowPaths: [dir],
+        denyPaths: [],
+        networkAllow: [],
+      }),
+    )
+    const free = await open(['/bin/sh', '-c', 'sleep 30'])
+    try {
+      expect(tied.release).toBeUndefined()
+      expect(free.release).toBeTypeOf('function')
+    } finally {
+      await Promise.all([tied.close(), free.close()])
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+  // The list gives a persistent shell's id; that id is the sessionId a later shell call names to keep
+  // using the shell, so the model can pick the shell up from the list.
+  it('lists a persistent shell under the id a later shell call names, and counts its commands', async () => {
+    const jobs = new ShellJobs()
+    const ctx = context('list-continue')
+    // bash reports the physical directory; a session's cwd is one too.
+    Object.assign(ctx, { cwd: realpathSync(ctx.cwd) })
+    const shell = createShellTool(jobs)
+    const [list] = createJobTools(jobs)
+    const listed = async () => ((await list!.execute({}, ctx)).content[0] as { text: string }).text
+    const run = (toolUseId: string, args: Record<string, unknown>) => {
+      Object.assign(ctx.session, { toolUseId })
+      return shell.execute(args as never, ctx)
+    }
+    try {
+      await run('first', { command: 'export AGH_LISTED=yes' })
+      const [line, counted, ...rest] = (await listed()).split('\n')
+      expect(line).toMatch(/^\S+ shell-session running 0m\d\ds bash$/)
+      expect(counted).toBe('1 other finished job not listed; job_output still reads it by id.')
+      expect(rest).toEqual([])
+      const sessionId = line!.split(' ')[0]!
+      const next = await run('second', { command: 'printf "%s" "$AGH_LISTED"', sessionId })
+      expect(JSON.stringify(next)).toContain('yes')
+      expect((next.details as { sessionId: string }).sessionId).toBe(sessionId)
+      // The command is over, but what it started runs on as its job, and is listed when it ends too.
+      const left = await run('third', { command: 'sleep 1 & echo ok', sessionId })
+      const { jobId } = left.details as { jobId: string }
+      expect(await listed()).toMatch(
+        new RegExp(
+          `^${jobId} running 0m\\d\\ds \\(command ended exit=0, its background processes still run\\) sleep 1 & echo ok$`,
+          'm',
+        ),
+      )
+      expect(await jobs.wait(ctx, jobId, 5000)).toMatchObject({ status: 'completed' })
+      expect(await listed()).toMatch(new RegExp(`^${jobId} completed exit=0 sleep 1 & echo ok$`, 'm'))
+      // A timeout ends the shell with its command; neither takes a background job's place in the list.
+      const timedOut = await run('fourth', { command: 'sleep 9', timeoutMs: 50 })
+      expect(timedOut.details).toMatchObject({ code: 'SHELL_TIMEOUT' })
+      expect(await listed()).toBe(
+        `${jobId} completed exit=0 sleep 1 & echo ok\n4 other finished jobs not listed; job_output still reads them by id.`,
+      )
     } finally {
       await jobs.dispose()
     }
@@ -282,6 +356,150 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       expect(plain.details).toMatchObject({ status: 'failed', code: 1 })
     } finally {
       await jobs.dispose()
+    }
+  })
+  it('takes a query that found nothing as its answer, in the session shell and in a fresh one', async () => {
+    const jobs = new ShellJobs()
+    const ctx = context('query')
+    const shell = createShellTool(jobs)
+    const run = async (toolUseId: string, args: Record<string, unknown>) => {
+      Object.assign(ctx.session, { toolUseId })
+      const { isError, content, details } = await shell.execute(args as never, ctx)
+      return { isError, text: (content[0] as { text: string }).text, details }
+    }
+    try {
+      for (const [index, over] of [{}, { persistent: false }].entries()) {
+        const miss = await run(`miss-${index}`, { command: 'grep nowhere /dev/null', ...over })
+        expect(miss.isError).toBeUndefined()
+        expect(miss.text.trim()).toBe('[exit 1]')
+        expect(miss.details).toMatchObject({ code: 1 })
+        const trouble = await run(`trouble-${index}`, { command: 'grep nowhere /no/such/file', ...over })
+        expect(trouble.isError).toBe(true)
+        expect(trouble.text).toMatch(/Command failed; .*\n\[exit 2\]$/)
+        const list = await run(`list-${index}`, { command: 'grep nowhere /dev/null | cat; false', ...over })
+        expect(list.isError).toBe(true)
+      }
+      // A shell the query ended with is lost state, which the model has to hear of as a failure.
+      const reset = await run('reset', { command: 'set -e' })
+      expect(reset.isError).toBeUndefined()
+      const lost = await run('lost', { command: 'test -e /no/such/file' })
+      expect(lost).toMatchObject({ isError: true })
+      expect(lost.text).toContain('shell state reset')
+    } finally {
+      await jobs.dispose()
+    }
+  })
+  // `agh -p` started a server the task asked for, said it would be left running, and closing the
+  // session at exit killed it. Jobs an unattended turn listed as still running are now let go at
+  // close; anything else is still stopped.
+  it('lets the jobs an unattended turn listed outlive session close, and still stops the rest', async () => {
+    const jobs = new ShellJobs()
+    const ctx = context('kept')
+    ctx.sandbox.openProcess = (request) => openLocalProcess({ ...request, cwd: request.cwd ?? ctx.cwd })
+    const dir = mkdtempSync(join(tmpdir(), 'agh-kept-'))
+    const shell = createShellTool(jobs)
+    const hooks = jobHooks(jobs)
+    const hook = { session: ctx.session, signal: new AbortController().signal, unattended: true }
+    const pid = (name: string) => Number(readFileSync(join(dir, name), 'utf8'))
+    const alive = (value: number) => {
+      try {
+        process.kill(value, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const pids: number[] = []
+    try {
+      // Detached by the command itself in the session shell, and one that keeps writing to both outputs,
+      // enough on stderr to fill a pipe nobody reads.
+      await shell.execute({ command: `nohup sleep 300 >/dev/null 2>&1 & echo $! > ${dir}/a.pid` }, ctx)
+      Object.assign(ctx.session, { toolUseId: 'b' })
+      await shell.execute(
+        {
+          command: `(i=0; while :; do echo tick; printf '%04096d' 1 >&2; i=$((i+1)); echo $i > ${dir}/b.count; sleep 0.01; done) & echo $! > ${dir}/b.pid; wait`,
+          background: true,
+        },
+        ctx,
+      )
+      // One that closed its stdout and keeps writing to stderr, so a single pipe is left to drain.
+      Object.assign(ctx.session, { toolUseId: 'd' })
+      await shell.execute(
+        {
+          command: `exec >/dev/null; (while :; do echo err >&2; sleep 0.1; done) & echo $! > ${dir}/d.pid; wait`,
+          background: true,
+        },
+        ctx,
+      )
+      await vi.waitFor(() => expect(pid('a.pid') && pid('b.pid') && pid('d.pid')).toBeGreaterThan(0))
+      pids.push(pid('a.pid'), pid('b.pid'), pid('d.pid'))
+      const stopping = { turn: 1, step: 2, proposedReason: 'completed' as const }
+      const listed = (await hooks.turn_stopping(stopping, hook as never)) as { action: string; note: string }
+      expect(listed.action).toBe('continue')
+      expect(listed.note).toContain('nobody will stop them after your answer')
+      expect(listed.note).not.toContain('will be stopped')
+      // Started after the list: the model was never told it would be left running.
+      Object.assign(ctx.session, { toolUseId: 'c' })
+      await shell.execute({ command: `sleep 300 & echo $! > ${dir}/c.pid; wait`, background: true }, ctx)
+      await vi.waitFor(() => expect(pid('c.pid')).toBeGreaterThan(0))
+      pids.push(pid('c.pid'))
+      // The extension is disposed of while the session closes; that must not stop what the close keeps.
+      await Promise.all([hooks.shutdown({ reason: 'close' }, hook as never), jobs.dispose()])
+      expect(jobs.list(ctx)).toEqual([])
+      await vi.waitFor(() => expect(alive(pid('c.pid'))).toBe(false))
+      // Well past the Host letting go of its pipes, the writer has not died of a closed one.
+      await new Promise((done) => setTimeout(done, 1500))
+      expect([alive(pid('a.pid')), alive(pid('b.pid')), alive(pid('d.pid'))]).toEqual([true, true, true])
+      const written = pid('b.count')
+      await vi.waitFor(() => expect(pid('b.count')).toBeGreaterThan(written))
+    } finally {
+      for (const value of pids)
+        try {
+          process.kill(value, 'SIGKILL')
+        } catch {
+          /* already gone */
+        }
+      await jobs.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('stops every job at close when the session is attended, and one the model killed stays killed', async () => {
+    const jobs = new ShellJobs()
+    const ctx = context('attended')
+    ctx.sandbox.openProcess = (request) => openLocalProcess({ ...request, cwd: request.cwd ?? ctx.cwd })
+    const dir = mkdtempSync(join(tmpdir(), 'agh-attended-'))
+    const shell = createShellTool(jobs)
+    const hooks = jobHooks(jobs)
+    const hook = { session: ctx.session, signal: new AbortController().signal }
+    const pid = (name: string) => Number(readFileSync(join(dir, name), 'utf8'))
+    const alive = (value: number) => {
+      try {
+        process.kill(value, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const pids: number[] = []
+    try {
+      await shell.execute({ command: `sleep 300 & echo $! > ${dir}/a.pid; wait`, background: true }, ctx)
+      await vi.waitFor(() => expect(pid('a.pid')).toBeGreaterThan(0))
+      pids.push(pid('a.pid'))
+      const stopping = { turn: 1, step: 2, proposedReason: 'completed' as const }
+      expect(await hooks.turn_stopping(stopping, hook as never)).toEqual({ action: 'stop' })
+      await hooks.shutdown({ reason: 'close' } as never, hook as never)
+      expect(jobs.list(ctx)).toEqual([])
+      await vi.waitFor(() => expect(alive(pid('a.pid'))).toBe(false))
+    } finally {
+      for (const value of pids)
+        try {
+          process.kill(value, 'SIGKILL')
+        } catch {
+          /* already gone */
+        }
+      await jobs.dispose()
+      rmSync(dir, { recursive: true, force: true })
     }
   })
   // A daemon such as nginx forks, moves to its own session and keeps the command's stderr. The

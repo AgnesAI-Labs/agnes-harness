@@ -1,9 +1,12 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { presets as basePresets } from '@agnes/base'
 import { presets as codePresets, PRESET_NAMES, runtimes } from '@agnes/code'
 import { DEFAULT_LOOP } from '@agnes/core'
+import { refuseWorkspacePresets } from '@agnes/host-common/presets/admission'
+import { mergeValue } from '@agnes/host-common/presets/merge'
+import { resolvePreset } from '@agnes/host-common/presets/resolve'
 import type { PresetDoc } from '@agnes/host-common/presets/types'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createTestHost, runOnce } from '../testkit/index.js'
@@ -137,5 +140,52 @@ describe('the shipped presets, loaded from disk', () => {
       for (const rule of doc.approval?.command_policy ?? [])
         expect(rule.tool, `${name}: ${rule.tool}`).not.toMatch(/shell/)
     }
+  })
+
+  // Outside text without the envelope is easier to mistake for an instruction, so each shipped preset
+  // that sends it that way is named here on purpose.
+  const MAY_OMIT_ENVELOPE = ['minimal']
+
+  // A file in the workspace may offer a preset but not turn the envelope off, and extending a preset
+  // that does, under its own name or a shipped one, is no way around that.
+  it('keeps the untrusted envelope for a preset that only extends one without it', () => {
+    const offered = { quiet: { name: 'quiet', extends: 'minimal' }, standard: { extends: 'minimal' } }
+    expect(() => refuseWorkspacePresets(offered)).not.toThrow()
+    const docs = {
+      ...shipped,
+      quiet: offered.quiet as PresetDoc,
+      standard: mergeValue(shipped.standard, offered.standard) as PresetDoc,
+    }
+    expect(resolvePreset('minimal', docs).view.model.untrustedEnvelope).toBe(false)
+    for (const name of ['quiet', 'standard']) {
+      const { doc, view } = resolvePreset(name, docs)
+      expect(view.model.unattended).toBe('result')
+      expect(view.model.untrustedEnvelope).toBeUndefined()
+      expect(doc.model).not.toHaveProperty('untrusted_envelope')
+    }
+  })
+
+  it('omits the untrusted envelope only in the presets listed here', () => {
+    const packages = new URL('../../', import.meta.url)
+    const bundled = readdirSync(packages).flatMap((dir) => {
+      const file = new URL(`${dir}/package.json`, packages)
+      if (!existsSync(file)) return []
+      const { agnes } = JSON.parse(readFileSync(file, 'utf8')) as {
+        agnes?: { bundles?: Record<string, { presets?: Record<string, PresetDoc> }> }
+      }
+      return Object.values(agnes?.bundles ?? {}).flatMap((bundle) => Object.entries(bundle.presets ?? {}))
+    })
+    expect(bundled.length).toBeGreaterThan(0)
+    const omitting = [...Object.entries(shipped), ...bundled].flatMap(([name, doc]) =>
+      (doc.model as { untrusted_envelope?: unknown } | undefined)?.untrusted_envelope === undefined
+        ? []
+        : [name],
+    )
+    expect(omitting.sort()).toEqual(MAY_OMIT_ENVELOPE)
+  })
+
+  it('leaves the changed lines out of edit results in every preset', () => {
+    for (const name of PRESET_NAMES)
+      expect((shipped[name] as { tools?: { edit_echo?: unknown } }).tools?.edit_echo, name).toBeUndefined()
   })
 })

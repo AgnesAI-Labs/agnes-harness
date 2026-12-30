@@ -5,7 +5,7 @@ import type { RequestBody } from '@agnes/protocol'
 import { namespacedInvocationId } from '../../loop/scoped-side-call.js'
 import type { SideCallEffectBinding } from '../../orchestrator/side-call-effect-port.js'
 import { freezeContextHistory } from '../../request/context-history.js'
-import { wrapNoteData } from '../../request/envelope.js'
+import { omitsEnvelope, wrapNoteData } from '../../request/envelope.js'
 import { calibrationRouteFingerprint } from '../../step/calibrate.js'
 import { resolvedModelRecord } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
@@ -95,11 +95,14 @@ const admitted = new WeakMap<
 function matchesSegment(s: SessionImpl, source: RequestBody | undefined, wire: RequestBody) {
   if (!source) return false
   if (digest(wire) === digest(source)) return true
+  const plain = omitsEnvelope(s.preset)
   const messages = source.messages.map((message, index) =>
     message.role === 'tool_result' || (message.role === 'assistant' && message.toolCalls?.length)
       ? {
           role: 'user',
-          content: [{ type: 'text', text: wrapNoteData(s.turn!.nonce, JSON.stringify(message), index) }],
+          content: [
+            { type: 'text', text: wrapNoteData(s.turn!.nonce, JSON.stringify(message), index, plain) },
+          ],
         }
       : { role: message.role, content: message.content },
   )

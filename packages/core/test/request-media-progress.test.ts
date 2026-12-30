@@ -1,4 +1,6 @@
+import { crc32, deflateSync } from 'node:zlib'
 import { fakeModel } from '@agnes/ai/testkit'
+import { sha256Hex } from '@agnes/core-common/request/hash'
 import type { EventInput } from '@agnes/core-common/types'
 import { projectUI } from '@agnes/core-ledger/project/ui'
 import type { ToolDef } from '@agnes/extension-api'
@@ -75,9 +77,38 @@ it.each<[string, Partial<EventInput>]>([
   }
 })
 
-async function capture(scenario: string) {
-  const provider = fakeProvider([toolTurn(name, args), textTurn('done')])
-  const vision = fakeModel({ route: 'default', id: 'vision', input: ['text', 'image'] })
+/** The same square in another shade, so that every file has its own pixels. */
+const picture = (shade: number) => {
+  const chunk = (type: string, body: Buffer) => {
+    const out = Buffer.alloc(body.length + 12)
+    out.writeUInt32BE(body.length)
+    out.write(type, 4)
+    body.copy(out, 8)
+    out.writeUInt32BE(crc32(out.subarray(4, body.length + 8)), body.length + 8)
+    return out
+  }
+  const rows = Buffer.alloc(17 * 16, shade)
+  for (let row = 0; row < 16; row++) rows[row * 17] = 0
+  const header = mediaPng.slice(0, 33)
+  return new Uint8Array(
+    Buffer.concat([header, chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]),
+  )
+}
+
+async function capture(scenario: string, step = { shots: 1, reads: 0, cap: 8 }) {
+  const files = Array.from({ length: step.reads }, (_, i) => picture(50 + i))
+  const calls = [
+    ...Array.from({ length: step.shots }, () => ({ name, args })),
+    ...files.map((_, i) => ({ name: 'read', args: { file: i } })),
+  ].flatMap((call, ordinal) => toolTurn(call.name, call.args, ordinal).slice(1, 2))
+  const [start, , ...end] = toolTurn(name, args)
+  const provider = fakeProvider([[start, ...calls, ...end] as never, textTurn('done')])
+  const vision = fakeModel({
+    route: 'default',
+    id: 'vision',
+    input: ['text', 'image'],
+    inputLimits: { images: { maxPerRequest: step.cap } },
+  })
   const text = fakeModel({ ...vision, input: ['text'] })
   let model = scenario === 'text offer' ? text : vision
   let digest = 'a'.repeat(64)
@@ -193,7 +224,7 @@ async function capture(scenario: string) {
             bytes: mediaPng.slice(),
             width: 16,
             height: 16,
-            frame: 'f',
+            frame: _id,
             grantRevision: 1,
             until: performance.now() + 9000,
             ...(scenario.startsWith('slow ') && { receiptUntil: performance.now() + 29000 }),
@@ -234,18 +265,28 @@ async function capture(scenario: string) {
     },
     { ...registration, packageIdentity: '@agnes/computer-use', actionReview: port },
   )
+  registry.add(
+    readTool(async (input) => {
+      const bytes = files[(input as { file: number }).file] as Uint8Array
+      const ref = { sha256: sha256Hex(bytes), size: bytes.length, mime: 'image/png' }
+      return { content: [{ type: 'image', ref, mime: ref.mime }] } as never
+    }),
+    { source: 'agnes/files', trust: 'builtin' },
+  )
   const { session, log } = await openSession({
     provider,
     registry,
     hostToolDispatch: { dispatch: async (input) => ({ phase: 'responded', result: await input.invoke() }) },
     requestMedia: {
-      readArtifact: () => {
-        throw Error('unexpected artifact')
+      readArtifact: ({ sha256 }) => {
+        const file = files.find((bytes) => sha256Hex(bytes) === sha256)
+        if (!file) throw Error('unexpected artifact')
+        return file
       },
       mediaLimits: {
-        maxManifestEntries: 4,
-        maxSelectedImages: 4,
-        maxSelectedBlocks: 8,
+        maxManifestEntries: 8,
+        maxSelectedImages: 8,
+        maxSelectedBlocks: 16,
         maxBytesPerImage: 1024,
         maxDimensionPerImage: 1456,
         maxPixelsPerImage: 1024,
@@ -256,7 +297,7 @@ async function capture(scenario: string) {
         maxLedgerEvents: 32,
         maxSurfaceNodes: 32,
         maxContentBlocks: 32,
-        maxManifestEntries: 4,
+        maxManifestEntries: 8,
         maxCandidateBytes: 4096,
         maxCandidatePixels: 4096,
       },
@@ -264,6 +305,7 @@ async function capture(scenario: string) {
         host: 'worker',
         highResolution: false,
         maxInspections: 8,
+        nonRead: { maxImages: 4, maxPixels: 4096 },
         capture: { maxImagesPerModelRequest: 4, maxBytesPerImage: 1024, maxImageDimension: 1456 },
       },
     },
@@ -292,12 +334,31 @@ async function capture(scenario: string) {
     const rows = await log.scan({ fromSeq: 1, toSeq: log.lastSeq })
     expect(JSON.stringify([rows, provider.requests])).not.toContain(pixels)
     const progress = rows.filter((r) => r.type === 'x/core/computer-action')
-    return { received, delivered, progress, rows, key: session.key }
+    const images = provider.requests
+      .at(-1)
+      ?.messages.flatMap((m): { type: string }[] => m.content)
+      .filter((b) => b.type === 'image').length
+    return { received, delivered, progress, rows, key: session.key, images }
   } finally {
     restoreClock?.()
     await session.close()
   }
 }
+
+it.each([
+  { shots: 1, cap: 8, images: 4 },
+  { shots: 3, cap: 8, images: 4 },
+  { shots: 3, cap: 5, images: 2 },
+])(
+  'keeps computer screenshots and four images read in one step in the same request ($shots, limit $cap)',
+  async ({ shots, cap, images }) => {
+    const alone = await capture('success', { shots, reads: 0, cap })
+    const beside = await capture('success', { shots, reads: 4, cap })
+    expect(alone.received).toHaveLength(shots)
+    expect(beside.received).toEqual(alone.received)
+    expect(beside.images).toBe(images)
+  },
+)
 
 it.each(['slow success', 'slow revoked'])(
   'settles consumed frames after slow inference (%s)',

@@ -144,6 +144,7 @@ function fakePlatform(caps: Record<string, CapabilityLevel['level']>): PlatformB
 export type TestHostOptions = {
   /** Recorded on the host.assembling/host.ready audit rows only. */
   assemblyCause?: import('../src/runtime/assemble/assembly-deps.js').AssemblyCause
+  buildCommit?: HostOptions['buildCommit']
   /** Opt out of the production publisher view in tests that deliberately exercise raw Kernel ports. */
   currentRuntime?: import('@agnes/core').KernelOptions['currentRuntime']
   mediaProvider?: HostOptions['mediaProvider']
@@ -233,6 +234,7 @@ export type TestHostOptions = {
   packages?: Record<string, Omit<Partial<PackageModule>, 'id' | 'seams'> & { seams?: TestSeamFactories }>
   /** Forwarded to `createHost` — see its own doc comment for why a case would set this. */
   disableSessionTitle?: boolean
+  keepJobsOnClose?: HostOptions['keepJobsOnClose']
 }
 
 export type TestHost = {
@@ -423,6 +425,7 @@ export async function createTestHost(o: TestHostOptions): Promise<TestHost> {
   await mkdir(profileDir, { recursive: true, mode: 0o700 })
   const host = await createHost(profile, {
     ...(o.assemblyCause ? { assemblyCause: o.assemblyCause } : {}),
+    ...(o.buildCommit ? { buildCommit: o.buildCommit } : {}),
     dataDir: o.dataDir,
     packageDirs: new Map([
       ...ids.map((id) => [id, o.packageDirs?.[id] ?? o.dataDir] as const),
@@ -467,6 +470,7 @@ export async function createTestHost(o: TestHostOptions): Promise<TestHost> {
     ...(o.trajectoryFetch ? { trajectoryFetch: o.trajectoryFetch } : {}),
     ...(o.trajectoryResolver ? { trajectoryResolver: o.trajectoryResolver } : {}),
     ...(o.disableSessionTitle ? { disableSessionTitle: true } : {}),
+    ...(o.keepJobsOnClose ? { keepJobsOnClose: true } : {}),
     ...(o.mediaProvider ? { mediaProvider: o.mediaProvider } : {}),
     ...(o.currentRuntime ? { currentRuntime: o.currentRuntime } : {}),
     // Omission exercises production buildProvider. A script explicitly requests the test model.

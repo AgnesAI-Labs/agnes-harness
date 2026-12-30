@@ -5,7 +5,7 @@ import {
   type ToolContext,
   type ToolResult,
 } from '@agnes/extension-api'
-import { collapseRepeatedLines } from './repeated-output.js'
+import { canCollapse, collapseRepeatedLines } from './repeated-output.js'
 
 // The bound on how much a tool result may put into the model's context. Whatever a tool produces
 // passes through here: over either limit, the whole text goes to the artifact store and the result
@@ -366,6 +366,15 @@ type SourceGuard = ((
 export const typedGuard = (ctx: ToolContext) =>
   (ctx as ToolContext & { [resultGuard]?: SourceGuard })[resultGuard]
 
+/** The typed pipeline reviews rendered blocks and cannot return a locator for the original streams. */
+export function canCollapseCommand(
+  ctx: ToolContext,
+  streams: { stdout: string; stderr: string },
+  partial: boolean,
+) {
+  return ctx.collapseRepeatedOutput === true && !typedGuard(ctx) && canCollapse(streams, partial)
+}
+
 async function typedText(guard: SourceGuard, text: string, opts: GuardOptions): Promise<GuardedOutput> {
   const lines = lineCount(text)
   const collapsed = opts.collapse ? collapseRepeatedLines(text, new Set(guard.evidenceFields)) : text
@@ -423,15 +432,23 @@ export async function guardOutput(
       collapse: !!opts.collapse && ctx.collapseRepeatedOutput === true,
     })
   const original = text
+  const originalBytes = byteLength(text)
   const scope = captureDescription(opts)
   let collapseRef: ArtifactRef | undefined
-  if (!opts.pagedSource && opts.collapse && ctx.collapseRepeatedOutput) {
+  // A bounded artifact has already lost its middle. A request without read cannot recover it either.
+  if (
+    !opts.pagedSource &&
+    opts.collapse &&
+    ctx.collapseRepeatedOutput &&
+    originalBytes <= ARTIFACT_MAX &&
+    reach(ctx, 'read') !== 'absent'
+  ) {
     const collapsed = collapseRepeatedLines(text)
     const locatorSize = byteLength(
-      collapseNotice(ctx, { sha256: '0'.repeat(64), size: byteLength(text), mime: 'text/plain' }, scope),
+      collapseNotice(ctx, { sha256: '0'.repeat(64), size: originalBytes, mime: 'text/plain' }, scope),
     )
     // A recovery locator can outweigh a short run. Never pay more context to announce a saving.
-    if (byteLength(collapsed) + locatorSize < byteLength(text)) {
+    if (byteLength(collapsed) + locatorSize < originalBytes) {
       try {
         collapseRef = await storeText(ctx, original, opts.mime ?? 'text/plain')
         text = collapsed
@@ -442,7 +459,7 @@ export async function guardOutput(
   }
   const limits = outputLimits(ctx.outputMaxBytes)
   const lines = text.split('\n').length
-  const bytes = byteLength(text)
+  const bytes = collapseRef ? byteLength(text) : originalBytes
   const viewBytes = bytes + (collapseRef ? byteLength(collapseNotice(ctx, collapseRef, scope)) : 0)
   if (viewBytes <= limits.maxBytes && lines <= limits.maxLines) {
     if (!collapseRef) return { text, truncated: false }
@@ -465,7 +482,7 @@ export async function guardOutput(
   try {
     if (opts.pagedSource) return { text: streamPreview(text, limits.maxBytes), truncated: true }
     ref = collapseRef ?? (await storeText(ctx, original, mime))
-    stored = `${storedWhat(ref, scope, byteLength(original) > ARTIFACT_MAX)}. ${storedOutputHint(ctx, 'the rest', true)}`
+    stored = `${storedWhat(ref, scope, originalBytes > ARTIFACT_MAX)}. ${storedOutputHint(ctx, 'the rest', true)}`
   } catch (e) {
     // Truncate anyway. Handing back the untruncated text because the store is unavailable would
     // turn a storage failure into an unbounded context, which is the failure this guard exists to
@@ -710,6 +727,8 @@ export type CommandGuardOptions = CaptureScope & {
   captureOpen?: boolean
   captureTailComplete?: boolean
   captureLimitBytes?: number
+  /** `false` keeps repeated lines even where the preset collapses them; see `canCollapse`. */
+  collapse?: boolean
 }
 
 /** Command-only opt-in; file reads and search results remain literal. */
@@ -724,7 +743,7 @@ export async function guardedCommandResult(
       ? { ...(stderrOrOpts ? { stderr: stderrOrOpts } : {}), ...(fieldsArg ? { fields: fieldsArg } : {}) }
       : stderrOrOpts
   const g = await guardOutput(ctx, text, {
-    collapse: true,
+    collapse: opts.collapse !== false,
     ...(opts.stderr ? { stderr: opts.stderr } : {}),
     capture: opts.capture,
     cursorSlice: opts.cursorSlice,

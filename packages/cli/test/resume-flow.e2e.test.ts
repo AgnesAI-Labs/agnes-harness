@@ -74,17 +74,19 @@ it('runs a cold named print turn read-only and refuses an upgrade before inferen
         })
       ).host,
   })
-  const print = async (args: string[]) => {
-    const parsed = parseArgs(['-p', 'hello', '--mode', 'json', ...args])
+  const run = async (args: string[]) => {
+    const parsed = parseArgs(['-p', 'hello', ...args])
     const boot = await bootLocal(parsed, deps)
     try {
       const io = printIo(home)
       expect(await runPrint(boot, parsed, io)).toBe(0)
-      return JSON.parse(io.out()) as { sessionId: string; text: string }
+      return io.out()
     } finally {
       await boot.close()
     }
   }
+  const print = async (args: string[]) =>
+    JSON.parse(await run(['--mode', 'json', ...args])) as { sessionId: string; text: string }
   try {
     const { sessionId } = await print(['--permission', 'workspace-write'])
     await expect(print(['--resume', sessionId, '--permission', 'full-access'])).rejects.toThrow()
@@ -93,6 +95,13 @@ it('runs a cold named print turn read-only and refuses an upgrade before inferen
       text: 'approved continuation completed',
     })
     expect(await print(['--resume', sessionId])).toMatchObject({ sessionId })
+    // A session opened with a permission is a restricted view; its log opens with the same row.
+    const log = await run(['--resume', sessionId, '--permission', 'read-only', '--mode', 'stream-json'])
+    const types = log.split('\n').flatMap((line) => (line ? [JSON.parse(line).event?.type] : []))
+    expect(types[0]).toBe('session/start')
+    // This turn only: the earlier ones are replayed by the attach and are not printed.
+    for (const type of ['session/start', 'turn/start', 'turn/end'])
+      expect(types.filter((one) => one === type)).toHaveLength(1)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

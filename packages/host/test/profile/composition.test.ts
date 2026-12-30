@@ -1132,6 +1132,62 @@ it('validates persisted toolScope.sharedTools and saved packageSharedTools stric
   }
 })
 
+it.each([
+  ['local:workspace/mode', false],
+  ['local:home/mode', true],
+] as const)('a package from %s may omit the untrusted envelope in its preset: %s', async (ref, allowed) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agh-bundle-origin-'))
+  roots.push(dataDir)
+  const dir = packageDir(dataDir, 'local-dev', 'acme/mode')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(
+    join(dir, 'package.json'),
+    JSON.stringify({
+      name: 'acme/mode',
+      version: '1.0.0',
+      agnes: {
+        bundles: { mode: { presets: { mode: { name: 'mode', model: { untrusted_envelope: false } } } } },
+      },
+    }),
+  )
+  const identity = { integrity: hashDirectory(dir), treeIntegrity: hashDirectory(dir, { exclude: [] }) }
+  const at = new Date(0).toISOString()
+  const entry: Lockfile['packages'][string] = {
+    version: '1.0.0',
+    ...identity,
+    source: { type: 'local', ref },
+    trust: 'trusted',
+    license: 'MIT',
+    dependencies: {},
+    previous: null,
+    state: { installed: at, trusted: at, enabled: true },
+  }
+  const lock: Lockfile = { ...emptyLock('local-dev', '1.4.0'), packages: { 'acme/mode': entry } }
+  const snapshot = {
+    ...identity,
+    snapshotId: identity.integrity,
+    source: entry.source,
+    profile: 'local-dev',
+    packageId: 'acme/mode',
+    version: '1.0.0',
+    capabilityHash: 'cap',
+    directory: dir,
+    contributions: [],
+  }
+  // Boot and the later reads of the same package answer alike.
+  for (const read of [
+    async () => readInstalledBundles(lock, dataDir, 'local-dev'),
+    () => readInstalledBundlesAsync(lock, dataDir, 'local-dev'),
+    () => readRuntimeBundles([{ snapshot, generation: 1, trusted: true }]),
+  ])
+    if (allowed) expect(Object.keys(await read())).toEqual(['acme/mode#mode'])
+    else
+      await expect(read()).rejects.toMatchObject({
+        code: 'E_PRESET_UNSUPPORTED',
+        detail: { capability: 'model.untrusted_envelope', source: 'mode' },
+      })
+})
+
 it('reads verified bundle catalogs and package sharedTools in one pass and fails closed on sealed metadata drift', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'agh-bundles-reader-'))
   roots.push(dataDir)

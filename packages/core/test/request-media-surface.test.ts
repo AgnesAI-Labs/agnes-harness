@@ -185,6 +185,7 @@ describe('request media surface adapter', () => {
       host: 'worker' as const,
       highResolution: false,
       maxInspections: 8,
+      nonRead: { maxImages: 4, maxPixels: 4 * 1456 ** 2 },
       capture: { maxImageDimension: 16, maxBytesPerImage: 64, maxImagesPerModelRequest: 1 },
     }
     let held = false
@@ -786,6 +787,7 @@ describe('request media surface adapter', () => {
           host: 'worker',
           highResolution: false,
           maxInspections: 8,
+          nonRead: { maxImages: 4, maxPixels: 4 * 1456 ** 2 },
           capture: { maxImageDimension: 1456, maxBytesPerImage: 4096, maxImagesPerModelRequest: 1 },
         },
       }),
@@ -989,6 +991,29 @@ describe('request media node window', () => {
     ]
     const next = await windowed(surface, artifacts)
     expect(next.header.manifest.map((entry) => entry.nodeSeq)).toEqual([1005, 1007, 1009])
+  })
+
+  it('picks files read together by the order of their calls, not by which finished last', async () => {
+    const images = Array.from({ length: 9 }, (_, i) => png(8, 8, 71 + i))
+    // The first call finished last: its result has the highest sequence number.
+    const surface = images.map((bytes, i) => {
+      const row = node(i + 1, [ref(bytes)], 'tool:read')
+      const seq = i === 0 ? 1100 : row.seq
+      return { ...row, seq, event: { ...row.event, seq, id: String(seq).padStart(26, '0') } } as SurfaceNode
+    })
+    const next = await prepareRequestMediaFromSurface({
+      sessionKey: 'session-a',
+      lane: 'main',
+      signal: new AbortController().signal,
+      surface,
+      lookupToolCalls: toolCallLookup(ledgerEvents(surface, 'read')),
+      readArtifact: ({ sha256 }) => artifactStore(images).get(sha256),
+      surfaceLimits: wideSurfaceLimits,
+      mediaLimits: { ...wideMediaLimits, maxSelectedImages: 10, maxSelectedBlocks: 20 },
+      userImageBudget: { remaining: 10, perMessage: Infinity },
+      ...routeInput('native-image'),
+    })
+    expect(next.selected.map((image) => image.nodeSeq)).toEqual(surface.slice(1).map((row) => row.seq))
   })
 
   it('scans only the newest segment when block ceilings are exceeded and reports the truncation', async () => {

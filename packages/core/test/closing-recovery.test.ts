@@ -33,8 +33,10 @@ it.each([
       leave = resolve
     })
   let count = 0
+  let last: unknown
   const provider = fakeProvider([])
   provider.infer = async function* (req) {
+    last = req.messages.at(-1)
     yield sentFor(req)
     if (++count === 1) {
       yield* toolTurn('read', {}).slice(1)
@@ -52,6 +54,11 @@ it.each([
   })
   const pending = first.session.run({ until: 'turn-end', signal: new AbortController().signal })
   await entered
+  // What the closing request told the model is on the ledger word for word.
+  const [told] = await first.log.scan({ type: 'x/core/request-text', limit: 2 })
+  const { texts } = told!.data as { texts: string[] }
+  expect(texts.join()).toMatch(/End with a brief text summary/)
+  expect(last).toMatchObject({ content: [{ type: 'text', text: texts[0] }] })
   const root = 'k:main:' + first.session.state.openTurn.get('main')!.startSeq
   await storage.clearWriterLease('k')
   void pending.catch(() => {})

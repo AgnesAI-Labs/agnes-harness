@@ -578,7 +578,7 @@ describe.each(apis)('%s installed orchestration wire prefix', (api) => {
     })
   }, 20_000)
 
-  it('preserves every model prefix on tier round trips and fails closed on uncounted reasoning images', async () => {
+  it('preserves every model prefix on tier round trips and sends an image to a reasoning model', async () => {
     await fixture(
       api,
       async (f) => {
@@ -607,20 +607,13 @@ describe.each(apis)('%s installed orchestration wire prefix', (api) => {
         ])
         expectSkillRead(skill, coordinationSkill, routingHeading)
         for (const result of [toWorker, toPlanner, readResult]) expect(result?.isError).not.toBe(true)
-        // Pi has no image counter. Core excludes reasoning maps from the Host fallback.
-        const blocked = await f.create(host)
-        await blocked.enqueue('next-turn', {
-          kind: 'prompt',
-          actor: blocked.d.actor,
-          content: [
-            { type: 'text', text: 'Assess this image before choosing a model.' },
-            { type: 'image', data: png, mimeType: 'image/png' },
-          ],
-        })
-        expect(await blocked.run({ until: 'turn-end', signal: AbortSignal.timeout(15000) })).toMatchObject({
-          reason: 'budget',
-        })
-        expect(requests).toHaveLength(5)
+        // Pi has no image counter. The Host counts an image by its pixels, reasoning model or not.
+        f.script.push(text('assessed'))
+        await turn(await f.create(host), 'Assess this image before choosing a model.', [
+          { type: 'image', data: png, mimeType: 'image/png' },
+        ])
+        expect(requests).toHaveLength(6)
+        expect(requests[5]?.raw).toContain(png)
       },
       { imageInput: 'reasoning' },
     )

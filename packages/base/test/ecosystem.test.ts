@@ -1,6 +1,8 @@
 import type { ChildTaskRecord } from '@agnes/extension-api'
+import type { ExtensionAPI } from '@agnes/extension-api/host'
 import { defineAgnesPlugin } from '@agnes/plugin-runtime'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import * as containerMemoryModule from '../extensions/jobs/src/container-memory.js'
 import {
   childControlWorktreePersist,
   ecosystemInitFor,
@@ -106,6 +108,30 @@ describe('mountEcosystem', () => {
     expect(seen.get('agnes/refine')).toBeDefined()
     expect('childControl' in (seen.get('agnes/refine') as object)).toBe(false)
     expect(seen.get('agnes/refine')?.secrets).toBe(init.secrets)
+  })
+})
+
+describe('container limits', () => {
+  it("states this machine's limits only where commands run on it", async () => {
+    const limited = vi.spyOn(containerMemoryModule, 'containerMemory')
+    limited.mockReturnValue({ limitBytes: 2 ** 31, oomKills: () => 0 })
+    const sections = async (adapters: object) => {
+      const init = { adapters, signal: new AbortController().signal } as unknown as SeamInitContext
+      let context: ((payload: unknown, ctx: unknown) => Promise<{ sections?: { id: string }[] }>) | undefined
+      const install = baseModule.ecosystem['agnes/jobs'](init) as unknown as (api: ExtensionAPI) => unknown
+      await install({
+        registerHook: (name: string, handler: never) => {
+          if (name === 'context') context = handler
+          return () => undefined
+        },
+        registerTool: () => () => undefined,
+      } as unknown as ExtensionAPI)
+      const said = await context?.({}, { session: { key: 's', lane: 'main', workspaceRoot: '/w' } })
+      return (said?.sections ?? []).map((section) => section.id)
+    }
+    expect(await sections({})).toEqual(['jobs:container-limits'])
+    expect(await sections({ remoteExec: true })).toEqual([])
+    limited.mockRestore()
   })
 })
 

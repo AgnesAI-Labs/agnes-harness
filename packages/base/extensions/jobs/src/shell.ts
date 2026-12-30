@@ -1,7 +1,13 @@
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import { failureCode, shellFailure } from '../../tools-core/src/guards/feedback.js'
 import { noteShellActivity } from '../../tools-core/src/guards/observed.js'
-import { type CaptureBounds, guardedCommandResult, shellFields } from '../../tools-core/src/guards/output.js'
+import {
+  type CaptureBounds,
+  canCollapseCommand,
+  guardedCommandResult,
+  shellFields,
+} from '../../tools-core/src/guards/output.js'
+import { queryMiss } from '../../tools-core/src/guards/query-miss.js'
 import {
   commandNotes,
   DEADLINE_ADVICE,
@@ -16,6 +22,7 @@ import {
   signalNote,
   timeoutGuidance,
 } from '../../tools-core/src/shell-guidance.js'
+import { type OomWatch, oomFor, oomKey, withOomLines } from './oom-notice.js'
 import { OUTPUT_OMITTED } from './output-capture.js'
 import type { ShellJobs, ShellJobView } from './registry.js'
 
@@ -24,8 +31,16 @@ import type { ShellJobs, ShellJobView } from './registry.js'
 const COMMAND_FAILED =
   'Command failed; inspect the output and current state, correct the command/arguments, then retry.'
 
-/** A job that reached its capture limit kept only part of its output; the guard says so. */
-export const captured = (job: { status: string; capture?: CaptureBounds | undefined }) => ({
+/**
+ * What the guard needs to know about a job's captured output: whether its capture limit left some
+ * out, whether it can still grow, and whether its repeated lines may be collapsed.
+ */
+export const captured = (
+  ctx: ToolContext,
+  job: CapturedStreams & { status: string; capture?: CaptureBounds | undefined },
+  fromCursor = false,
+) => ({
+  collapse: canCollapseCommand(ctx, job, fromCursor || job.truncated),
   ...(job.capture
     ? {
         captureLimitBytes:
@@ -75,22 +90,53 @@ export function commandOutput(job: CapturedStreams, markOpen = true) {
   )
 }
 
+type ShellJobArgs = {
+  command: string
+  cwd?: string
+  background?: boolean
+  timeoutMs?: number
+  timeoutToBackground?: boolean
+  persistent?: boolean
+  shell?: import('./persistent-shell.js').ShellName
+  sessionId?: string
+}
+
+/**
+ * Runs one shell call. With a readable memory limit (`jobs.oom`) the call also reports what
+ * the kernel killed at the container's memory limit: kills from before the command as earlier ones,
+ * kills during a foreground command with the time into it, each once, after the command's result.
+ */
 export async function runShellJob(
   jobs: ShellJobs,
-  args: {
-    command: string
-    cwd?: string
-    background?: boolean
-    timeoutMs?: number
-    timeoutToBackground?: boolean
-    persistent?: boolean
-    shell?: import('./persistent-shell.js').ShellName
-    sessionId?: string
-  },
+  args: ShellJobArgs,
   ctx: ToolContext,
   observationMs?: number,
 ): Promise<ToolResult> {
+  const oom = oomFor(jobs, ctx)
+  if (!oom) return runShellCall(jobs, args, ctx, observationMs)
+  const lines = [oom.take()]
+  const startedAt = Date.now()
+  const watch = args.background ? undefined : oom.watch()
+  try {
+    const result = await runShellCall(jobs, args, ctx, observationMs, watch)
+    lines.push(oom.take(watch ? { startedAt, seenAt: watch.seenAt() } : undefined))
+    return withOomLines(result, lines)
+  } finally {
+    watch?.stop()
+  }
+}
+
+async function runShellCall(
+  jobs: ShellJobs,
+  args: ShellJobArgs,
+  ctx: ToolContext,
+  observationMs?: number,
+  watch?: OomWatch,
+): Promise<ToolResult> {
   let id: string | undefined
+  // A stop hook sees no tool list, so what it may advise about these jobs is noted here.
+  const offer = ctx.tools?.availability?.('job_output').status
+  if (offer) jobs.outputOffered.set(oomKey(ctx), offer === 'offered')
   try {
     // An opt-in preset shell_observation_ms yields long foreground commands into background jobs
     // unless the caller explicitly asks for termination (timeoutToBackground: false). Without it,
@@ -138,13 +184,40 @@ export async function runShellJob(
     const { waitMs, capped } = args.background
       ? { waitMs: ownWaitMs, capped: false }
       : deadlineWait(ctx, boundedMs, { continues })
-    let job = args.background ? started : await jobs.wait(ctx, id, waitMs, { foreground: true })
+    const waitStartedAt = Date.now()
+    let job = args.background
+      ? started
+      : await jobs.wait(ctx, id, waitMs, { foreground: true, ...(watch ? { interrupt: watch.hit } : {}) })
     noteShellActivity(ctx.session.key)
     const hint = jobToolsHint(ctx, id)
     if (job.status === 'running' && job.foregroundCode === undefined) {
+      // With a readable memory limit: the kernel killed a process and a grace period later the command
+      // has not ended. It is handed back as it is, still running, rather than waited out or killed.
+      if (watch?.fired()) {
+        jobs.yieldForeground(ctx, id)
+        const details = {
+          ...shellFields(ctx, job, null, false),
+          jobId: id,
+          status: 'running',
+          ...(started.sessionId ? { sessionId: started.sessionId } : {}),
+        }
+        return {
+          ...(await guardedCommandResult(
+            ctx,
+            `${commandOutput(job)}${job.truncated ? '\n[capture limit reached; some output was omitted]' : ''}${job.stdout || job.stderr || job.truncated ? '\n' : ''}${notes.length ? notes.join('\n') + '\n' : ''}background job ${id} started (foreground wait stopped after ${Math.round((Date.now() - waitStartedAt) / 1000)}s; what is left of the command keeps running); ${hint}`,
+            {
+              stderr: capturedStream(job, 'stderr'),
+              fields: details,
+              capture: job.capture,
+              ...captured(ctx, job),
+            },
+          )),
+        }
+      }
       if (!args.background && !continues) {
         job = await jobs.kill(ctx, id)
         jobs.acknowledge(ctx, id)
+        jobs.markShown(ctx, id)
         const text = capped
           ? `${commandOutput(job)}\n${notes.join('\n')}\n[${deadlineStop(ctx, waitMs)}; job ${id} and its process group were killed. ${DEADLINE_ADVICE}]`
           : `${commandOutput(job)}\n${notes.join('\n')}\n${timeoutGuidance(ctx, args.command, args.cwd ?? ctx.cwd, !job.stdout && !job.stderr)}\n[timed out after ${waitMs}ms; job ${id} and its process group were killed]`
@@ -158,7 +231,7 @@ export async function runShellJob(
             stderr: capturedStream(job, 'stderr'),
             fields: details,
             capture: job.capture,
-            ...captured(job),
+            ...captured(ctx, job),
           })),
           isError: true,
         }
@@ -173,7 +246,12 @@ export async function runShellJob(
         ...(await guardedCommandResult(
           ctx,
           `${commandOutput(job)}${job.truncated ? '\n[capture limit reached; some output was omitted]' : ''}${job.stdout || job.stderr || job.truncated ? '\n' : ''}${notes.length ? notes.join('\n') + '\n' : ''}background job ${id} started${args.background ? '' : capped ? ` (foreground wait ${deadlineYield(ctx, waitMs, ownWaitMs)}; the same process continues)` : boundedMs < ownWaitMs ? ` (foreground wait stopped at ${waitMs}ms, the most one call waits (requested ${ownWaitMs}ms); the same process continues)` : ` (foreground wait reached ${waitMs}ms; the same process continues)`}; ${hint}${capped ? `. ${DEADLINE_ADVICE}` : ''}`,
-          { stderr: capturedStream(job, 'stderr'), fields: details, capture: job.capture, ...captured(job) },
+          {
+            stderr: capturedStream(job, 'stderr'),
+            fields: details,
+            capture: job.capture,
+            ...captured(ctx, job),
+          },
         )),
       }
     }
@@ -182,7 +260,11 @@ export async function runShellJob(
     const fields = shellFields(ctx, job, rawCode, false)
     const code = fields.exitCode
     // This result tells the model how the job ended; a completion notice would only repeat it.
-    if (job.status !== 'running') jobs.acknowledge(ctx, id)
+    // One that left processes running is a background job from here on, so a list keeps naming it.
+    if (job.status !== 'running') {
+      jobs.acknowledge(ctx, id)
+      jobs.markShown(ctx, id)
+    }
     const ended =
       job.status === 'failed' && job.signal
         ? `\n${signalNote(ctx.platform.shell === 'posix' ? '' : args.command, job.signal)}`
@@ -193,6 +275,13 @@ export async function runShellJob(
         : ''
     const outputNotes = commandNotes(ctx, job.signal ? -1 : (code ?? -1), job.stdout, job.stderr)
     if (job.detachedOutput) outputNotes.push(DETACHED_OUTPUT_NOTE)
+    const answered =
+      job.status === 'failed' &&
+      !job.truncated &&
+      !job.detachedOutput &&
+      (job.shell ?? args.shell) !== 'pwsh' &&
+      queryMiss(ctx, args.command, fields, job.stderr)
+    const failed = code !== 0 && !answered
     const details = {
       ...fields,
       jobId: id,
@@ -207,12 +296,20 @@ export async function runShellJob(
           .map((note) => `${note}\n`)
           .join(
             '',
-          )}${commandOutput(job)}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${job.shellStateResetReason ? `\n[shell state reset: ${job.shellStateResetReason}]` : ''}${kept}${code === 0 ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code ?? 'unknown'}]${job.truncated ? ' [capture limit reached]' : ''}`,
-        { stderr: capturedStream(job, 'stderr'), fields: details, capture: job.capture, ...captured(job) },
+          )}${commandOutput(job)}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${job.shellStateResetReason ? `\n[shell state reset: ${job.shellStateResetReason}]` : ''}${kept}${failed ? `\n${COMMAND_FAILED}` : ''}\n[exit ${code ?? 'unknown'}]${job.truncated ? ' [capture limit reached]' : ''}`,
+        {
+          stderr: capturedStream(job, 'stderr'),
+          fields: details,
+          capture: job.capture,
+          ...captured(ctx, job),
+        },
       )),
-      ...(code === 0 ? {} : { isError: true }),
+      ...(failed ? { isError: true } : {}),
     }
   } catch (e) {
+    const availability = ctx.tools?.availability
+    const offers = (...names: string[]) =>
+      !availability || names.every((name) => availability(name).status === 'offered')
     if (id && ctx.signal.aborted) await jobs.kill(ctx, id)
     // Once the job has an id the command is running or has run, so whatever failed after that was
     // reading its result. Saying it could not start would invite running it a second time.
@@ -220,7 +317,10 @@ export async function runShellJob(
       return shellFailure(
         ctx,
         'SHELL_JOB_UNREAD',
-        `command started as job ${id}, but its result could not be read; it may still be running or may have finished. Check job_output for ${id} or job_list before running it again.`,
+        `command started as job ${id}, but its result could not be read; it may still be running or may have finished. ` +
+          (offers('job_output', 'job_list')
+            ? `Check job_output for ${id} or job_list before running it again.`
+            : 'Check the current state before running it again.'),
       )
     if (!id && (e as { code?: string }).code === 'SANDBOX_UNAVAILABLE')
       return shellFailure(
@@ -235,7 +335,9 @@ export async function runShellJob(
       message.startsWith('SHELL_BUSY:') || message === 'shell is busy'
         ? [
             'SHELL_BUSY',
-            'persistent shell is busy; wait for its running job with job_output before submitting another command',
+            offers('job_output')
+              ? 'persistent shell is busy; wait for its running job with job_output before submitting another command'
+              : 'persistent shell is busy; wait for its running job before submitting another command',
           ]
         : message === 'unsupported shell; choose bash, zsh or pwsh'
           ? ['SHELL_INVALID_INTERPRETER', 'unsupported interpreter; choose bash, zsh or pwsh']
@@ -248,13 +350,22 @@ export async function runShellJob(
             : message.startsWith('session job limit reached')
               ? [
                   'SHELL_JOB_LIMIT',
-                  'session job limit reached; use job_list and stop an unneeded running job with job_kill',
+                  offers('job_list', 'job_kill')
+                    ? 'session job limit reached; use job_list and stop an unneeded running job with job_kill'
+                    : 'session job limit reached; wait for a running job to finish',
                 ]
               : message === 'job cwd must be readable'
-                ? ['SHELL_CWD_UNREADABLE', 'cwd must be readable; use ls to choose an accessible directory']
+                ? [
+                    'SHELL_CWD_UNREADABLE',
+                    offers('ls')
+                      ? 'cwd must be readable; use ls to choose an accessible directory'
+                      : 'cwd must be readable; choose an accessible directory',
+                  ]
                 : [
                     'SHELL_JOB_FAILED',
-                    'command could not be started or continued; inspect job_list/job_output and current state, then choose an accessible cwd and supported interpreter',
+                    offers('job_list', 'job_output')
+                      ? 'command could not be started or continued; inspect job_list/job_output and current state, then choose an accessible cwd and supported interpreter'
+                      : 'command could not be started or continued; inspect current state, then choose an accessible cwd and supported interpreter',
                   ]
     return shellFailure(ctx, failureCode(e, reason[0]), reason[1])
   }

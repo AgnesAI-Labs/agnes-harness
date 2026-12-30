@@ -20,12 +20,13 @@ import {
 } from '../../orchestrator/context-paid-attempt.js'
 import type { ContextHistory } from '../../request/context-history.js'
 import { deriveRequest, requestMemoryRevision } from '../../request/derive.js'
+import { omitsEnvelope } from '../../request/envelope.js'
 import type { RequestBody as MintedRequestBody } from '../../request/mint.js'
 import { fundedOutputLimit } from '../../request/model-limits.js'
 import { primaryPriceGate } from '../../request/primary-price-gate.js'
 import { modelToolSchema, toolSchemaHash } from '../../request/tool-schema.js'
 import { attemptProviderCount, quoteBudget } from '../../step/calibrate.js'
-import { resolvedModelRecord } from '../../step/model-tools.js'
+import { presetToolViews, resolvedModelRecord } from '../../step/model-tools.js'
 import type { SessionImpl, TurnEndReason, TurnMemory } from '../../step/session.js'
 import { inferenceAssembly } from './compaction-projection.js'
 import { recordSummaryUsage, summaryEvidence } from './compaction-receipt.js'
@@ -365,6 +366,7 @@ export async function primaryPrefix(s: SessionImpl, history?: ContextHistory): P
   // A recovery may compact before this process sends a primary request. Build its sections and
   // disclosure without invoking a per-request patch hook for a request that is never sent.
   const { view, ctx } = history ? inferenceAssembly(s, s.surface()) : { view: s, ctx: s.operationContext() }
+  if (!history) ctx.snapshot = presetToolViews(ctx.snapshot, s.preset, ctx.disclosed)
   const { merged, disclosed, memoryRevision } = await assembleRequestPrefix(
     view,
     ctx,
@@ -376,6 +378,7 @@ export async function primaryPrefix(s: SessionImpl, history?: ContextHistory): P
   const out = deriveRequest({
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     kind: 'turn',
+    plainUntrusted: omitsEnvelope(s.preset),
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
     merged,
     surface: [],

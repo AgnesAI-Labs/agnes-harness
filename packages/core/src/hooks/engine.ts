@@ -203,6 +203,7 @@ export class HookEngine {
               signal,
               replayed,
               ...(context.unattended ? { unattended: true } : {}),
+              ...(context.offersTool ? { offersTool: context.offersTool } : {}),
               ...(context.workspaceHooks
                 ? { workspaceHooks: freeze(structuredClone(context.workspaceHooks)) }
                 : {}),

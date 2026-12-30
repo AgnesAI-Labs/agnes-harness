@@ -21,7 +21,7 @@ import type { ContentBlock, DispatchPhase, RequestBody } from '@agnes/protocol'
 import { bundledHistoryTool, historyToolKind } from '@agnes/protocol/bundled-history-tool'
 import { requestMediaRoute } from '../../orchestrator/request-media.js'
 import type { ContextHistory } from '../../request/context-history.js'
-import { sanitize, wrapNoteData } from '../../request/envelope.js'
+import { omitsEnvelope, sanitize, wrapNoteData } from '../../request/envelope.js'
 import { primaryOutputLimit } from '../../request/model-limits.js'
 import { textOf } from '../../request/render-history.js'
 import { resolvedModelInput, resolvedModelRecord } from '../../step/model-tools.js'
@@ -89,7 +89,8 @@ function turnCalls(s: SessionImpl) {
 export function receiptWireCost(s: SessionImpl, toolUseId: string, name: string, untrusted: boolean) {
   // The renderer frames historical text by name. Reserve that space even
   // for a namesake, which has no right to use the bundled reader's ports.
-  untrusted ||= historyToolKind(name) !== undefined
+  // A preset that sends outside text without the envelope frames nothing.
+  untrusted = !omitsEnvelope(s.preset) && (untrusted || historyToolKind(name) !== undefined)
   const target = s.turn?.lastPrefix?.model ?? resolveModel(s, 'primary')
   let native: boolean | undefined
   const maySendImage = () =>

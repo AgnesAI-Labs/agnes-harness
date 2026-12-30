@@ -7,8 +7,13 @@ import type { PtyInteraction } from './pty-interaction.js'
 export interface Job {
   pty?: PtyInteraction
   view: ShellJobView
+  startedTurn: number | undefined
   /** When the registry took the job on; a read of a running job says how long it has run. */
   startedAt: number
+  /** When the job ended; set in `finish`. */
+  endedAt?: number
+  /** The shell call that started it already returned its result, so a list only counts it. */
+  shownInline?: true
   childIdle?: boolean
   childTerminal?: boolean
   readOnly?: boolean
@@ -25,6 +30,10 @@ export interface Job {
   finish(code: number | null): void
   endForeground(code: number): void
   stop(): Promise<void>
+  /** Let go of the job's own process without stopping it, where the Host supports that. */
+  release?(): Promise<void>
+  /** Let go of at session close: no completion is reported for it afterwards. */
+  released?: boolean
   refreshChild?: () => Promise<ChildJobListing | undefined>
   /** The child's newest message as last read; a child reports one message, never a stream. */
   childText?: string
@@ -86,6 +95,30 @@ export function outputPage(job: Job, cursors: OutputCursors, owner: string, curs
         : undefined,
   }
 }
+
+/** What a job list needs beyond the job's own view, which is also its public shape and stays as it is. */
+export type JobFacts = {
+  startedTurn?: number | undefined
+  view: ShellJobView
+  /** Running, not fully stopped, or a child agent that can still take another turn. */
+  alive: boolean
+  readOnly: boolean
+  shownInline: boolean
+  startedAt: number
+  endedAt?: number
+}
+export const jobFacts = (job: Job): JobFacts => ({
+  startedTurn: job.startedTurn,
+  view: copySummary()(job),
+  alive:
+    job.view.status === 'running' ||
+    job.cleanupPending === true ||
+    (job.view.kind === 'child' && job.childTerminal !== true),
+  readOnly: job.readOnly === true,
+  shownInline: job.shownInline === true,
+  startedAt: job.startedAt,
+  ...(job.endedAt === undefined ? {} : { endedAt: job.endedAt }),
+})
 
 /** Keep handoff slots available while a process starts. Completed, clean jobs are evictable. */
 export class JobCapacity {

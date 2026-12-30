@@ -600,6 +600,8 @@ export interface ToolContext {
   readonly outputMaxBytes: number
   /** Collapse repeated command output before truncation; omitted means false. */
   readonly collapseRepeatedOutput?: boolean
+  /** Show the changed lines in the result of a successful edit (preset `tools.edit_echo`); omitted means false. */
+  readonly editEcho?: boolean
   /**
    * The wall-clock limit of the turn this call runs in, present only when the turn's prompt set one
    * (`agh -p --timeout`, SDK `prompt({ timeLimitMs })`): the limit's length and its deadline in epoch

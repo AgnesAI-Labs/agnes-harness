@@ -6,6 +6,7 @@ import { attachmentSurface } from '../../request/attachment-surface.js'
 import { freezeContextHistory } from '../../request/context-history.js'
 import { bindWire } from '../../request/context-send.js'
 import { deriveRequest, isRebuiltContextNote } from '../../request/derive.js'
+import { omitsEnvelope } from '../../request/envelope.js'
 import type { RequestBody as MintedRequestBody } from '../../request/mint.js'
 import { fundedOutputLimit, reservationInput } from '../../request/model-limits.js'
 import { recordTable } from '../../request/record-table.js'
@@ -262,6 +263,7 @@ export async function summaryRequest(
     deriveRequest({
       history,
       kind: 'summary',
+      plainUntrusted: omitsEnvelope(s.preset),
       inlineImages: {
         model,
         canRead: false,

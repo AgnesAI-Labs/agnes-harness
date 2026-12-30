@@ -207,7 +207,8 @@ export const DEADLINE_ADVICE =
  */
 export const FOREGROUND_WAIT_MAX_MS = 300_000
 
-const JOB_TOOLS = ['job_output', 'job_list', 'job_kill'] as const
+/** The job tools that take a job id. */
+const JOB_ID_TOOLS = ['job_output', 'job_kill'] as const
 
 /**
  * How to reach a job, naming only the job tools this request offers in full: a deferred tool named
@@ -216,10 +217,11 @@ const JOB_TOOLS = ['job_output', 'job_list', 'job_kill'] as const
 export function jobToolsHint(ctx: Pick<ToolContext, 'tools'>, jobId: string): string {
   const availability = ctx.tools?.availability
   if (!availability) return 'use job_output, job_list or job_kill'
-  const offered = JOB_TOOLS.filter((name) => availability(name).status === 'offered')
-  if (offered.length)
-    return `use ${offered.length > 1 ? `${offered.slice(0, -1).join(', ')} or ${offered.at(-1)}` : offered[0]} with jobId ${jobId}`
-  return availability('tool_describe').status === 'offered'
+  const offered = JOB_ID_TOOLS.filter((name) => availability(name).status === 'offered')
+  if (offered.length) return `use ${offered.join(' or ')} with jobId ${jobId}`
+  if (availability('job_list').status === 'offered') return 'use job_list to check on it'
+  return availability('job_output').status === 'deferred' &&
+    availability('tool_describe').status === 'offered'
     ? 'to check on it, load job_output with tool_describe'
     : 'the job tools are not offered in this request'
 }

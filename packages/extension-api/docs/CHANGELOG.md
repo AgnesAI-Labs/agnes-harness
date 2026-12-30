@@ -10,6 +10,19 @@ producer activation and generation. Queries and profile services receive no bind
 retained ports expire when the invocation ends. Subsequent delivery uses the existing durable
 system-input wake path, without owner-identity input or additional approval authority.
 
+- `HookContext` at `context` may carry `offersTool(name)`: whether the model request being prepared
+  offers that tool, listed in it (or callable through `run_code`) or loadable through tool discovery.
+  It follows the preset's tool list, the session's tool filter and deferral. A closing request lists
+  no tools and answers for the turn's own list. Hosts without it omit the method, so check that it
+  exists. The bundled browser no longer describes itself to a request that does not offer `browser`.
+- `ToolContext.editEcho?: boolean` carries preset `tools.edit_echo` and is present only when that is on.
+  The official `edit` then shows the changed lines in its result.
+- `SandboxProcess` may implement `release()`: the Host lets go of a still-running process tree
+  without stopping it, so it outlives the Host. Its later output is read by a detached drain and
+  dropped, so a write does not fail once the Host is gone, and `exited` settles with
+  `released: true` and a null `code`. The Host's local POSIX process port implements it; PTYs,
+  Windows and providers without it are unchanged. The official jobs extension uses it at session
+  close for the jobs an unattended turn listed as left running.
 - A command provider that reports execution supplies `exitCode`, `signal`, `timedOut` and
   `providerExecuted: true` together. Tools without an execution receipt omit all four keys.
   Use `ToolResult & { ... }` when adding plugin-specific fields to the result union.

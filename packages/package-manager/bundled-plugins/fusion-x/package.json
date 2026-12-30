@@ -1,6 +1,6 @@
 {
   "name": "@agnes/fusion-x",
-  "version": "0.1.19",
+  "version": "0.1.21",
   "description": "Fusion pairs a Planner and a Worker for one session.",
   "type": "module",
   "license": "Apache-2.0",
@@ -43,6 +43,17 @@
           "fusion-x": {
             "name": "fusion-x",
             "extends": "standard",
+            "model": {
+              "prompt_sections": [
+                "persona",
+                "environment",
+                "tools-available",
+                "coding-doctrine"
+              ]
+            },
+            "tools": {
+              "logical_changes": false
+            },
             "subagent": {
               "max_depth": 1,
               "max_fan_out": 8

@@ -1,4 +1,5 @@
 import { matchLocations } from './edit-feedback.js'
+import { closesLine, matchVariants, startsLine, withoutLineNumbers } from './edit-variants.js'
 
 const indent = (line: string) => /^[ \t]*/.exec(line)![0]
 
@@ -49,12 +50,39 @@ function replacementLine(line: string, source: string, target: string, from?: st
   if (!removed) return prefix + line.trimStart()
 }
 
+type EditMatch = { count: number; lines: number[]; at: number; oldText: string; newText: string }
+
+const canRelax = (text: string, oldText: string) =>
+  oldText.trim() !== '' && text.length <= 256 * 1024 && oldText.length <= 8192
+
+// What `read` numbers are whole lines. A copy can stop inside its last line; then the number has to be
+// that of the place, which a file edited since no longer guarantees for whole lines.
+const isCopiedPlace = (text: string, copied: string, { at, oldText, lines }: EditMatch) =>
+  startsLine(text, at) && (closesLine(text, at + oldText.length) || Number.parseInt(copied, 10) === lines[0])
+
+/**
+ * Where `oldText` is in `text`, by the first way of looking that finds it: the exact text, whole lines
+ * whose spacing differs, the text without the line numbers of `read`, and other quotes, dashes or
+ * spaces. A way that finds it more than once ends the search as ambiguous. The returned `oldText` is
+ * the text of the file to replace, and `newText` what goes in its place.
+ */
+export function matchEdit(text: string, oldText: string, newText: string): EditMatch {
+  const direct = matchLines(text, oldText, newText)
+  // A changed `oldText` is a place found by its lines whose replacement could not be indented to fit.
+  if (direct.count || direct.oldText !== oldText || !canRelax(text, oldText)) return direct
+  const bare = withoutLineNumbers(oldText, newText)
+  const unnumbered = bare && matchLines(text, bare.oldText, bare.newText)
+  if (unnumbered && (unnumbered.count > 1 || (unnumbered.count && isCopiedPlace(text, oldText, unnumbered))))
+    return unnumbered
+  return matchVariants(text, oldText, newText) ?? direct
+}
+
 // Only compare complete lines. Internal whitespace, quotes and relative block structure
 // carry meaning in source code. An empty search cannot establish an anchor.
-export function matchEdit(text: string, oldText: string, newText: string) {
+function matchLines(text: string, oldText: string, newText: string): EditMatch {
   const exact = matchLocations(text, oldText)
   const result = { ...exact, at: text.indexOf(oldText), oldText, newText }
-  if (exact.count || !oldText.trim() || text.length > 256 * 1024 || oldText.length > 8192) return result
+  if (exact.count || !canRelax(text, oldText)) return result
   const endsLine = oldText.endsWith('\n')
   const wanted = oldText.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n')
   const rows = text.split('\n')

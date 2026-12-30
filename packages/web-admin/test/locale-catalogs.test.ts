@@ -92,15 +92,29 @@ it('keeps every exported frontend catalog paired across all frontend packages', 
   expect(count).toBeGreaterThan(25)
   const { settingsCatalog } = await import('../src/settings/locales.js')
   const { adminListLocaleCatalog } = await import('@agnes/web-ui')
-  for (const [locale, execution, edit, leftover, standard, readTools] of [
-    ['en', 'Running mode', 'Edit workspace', 'Leftover usage', 'Standard', 'Read tools only'],
-    ['zh-CN', '运行方式', '可修改工作区', '遗留占用', '标准', '只暴露读类工具'],
+  for (const [locale, execution, edit, leftover, standard, minimalHelp] of [
+    [
+      'en',
+      'Running mode',
+      'Edit workspace',
+      'Leftover usage',
+      'Standard',
+      'Files and commands; no web, plugins or subagents',
+    ],
+    [
+      'zh-CN',
+      '运行方式',
+      '可修改工作区',
+      '遗留占用',
+      '标准',
+      '按权限读写文件、运行命令和管理后台任务，不含网页工具、插件和子智能体',
+    ],
   ] as const) {
     expect(settingsCatalog[locale]['provider.loop']).toBe(execution)
     expect(settingsCatalog[locale]['choice.workspace-write']).toBe(edit)
-    // `standard` is a preset now, not a permission level; the minimal preset only exposes read tools.
+    // `standard` is a preset now, not a permission level.
     expect(settingsCatalog[locale]['choice.standard']).toBe(standard)
-    expect(settingsCatalog[locale]['choiceHelp.minimal']).toBe(readTools)
+    expect(settingsCatalog[locale]['choiceHelp.minimal']).toBe(minimalHelp)
     expect(settingsCatalog[locale].workspaceWrite).toBe(edit)
     expect(adminListLocaleCatalog[locale]['orphan.title']).toBe(leftover)
   }

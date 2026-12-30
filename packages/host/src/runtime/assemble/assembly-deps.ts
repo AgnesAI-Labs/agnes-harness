@@ -44,6 +44,8 @@ export type AssembleDeps = HostPaths &
     childRoles?: KernelOptions['childRoles']
     referenceLimits?: Partial<import('@agnes/extension-api').ReferenceLimits>
     homeDir?: string
+    /** Commit the running build was made from, recorded in each session's first row. */
+    buildCommit?: string
     /** Daemon-owned channel bridge; absent embedders refuse channel activation. */
     channelInteractions?: import('@agnes/host-extensions/profile/channel-runtime').ChannelInteractionsFactory
     channelRuntime?: import('@agnes/host-extensions/profile/channel-runtime').ChannelRuntimeFactory
@@ -55,6 +57,13 @@ export type AssembleDeps = HostPaths &
     audit: AuditSink
     log: Logger
     prompter?: Prompter
+    /**
+     * Whoever started this Host wants its background jobs to go on without it: closing a session
+     * lets go of every job that can outlive the Host instead of stopping it.
+     */
+    keepJobsOnClose?: boolean
+    /** Core's `allowBulkDelete`: with nobody to ask, a bulk deletion under full access runs. */
+    allowBulkDelete?: boolean
     signal?: AbortSignal
     clock?: () => number
     /** Advisory invalidation after a durable profile decision change. */

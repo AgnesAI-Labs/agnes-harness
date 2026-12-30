@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Readable, Writable } from 'node:stream'
+import type { EventEnvelope } from '@agnes/protocol'
 import { createClient, memoryJournal } from '@agnes/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseArgs } from '../src/args.js'
@@ -42,6 +43,22 @@ function io(o: { stderrTTY?: boolean; stdoutTTY?: boolean; stdin?: string } = {}
       : Object.assign(Readable.from([Buffer.from(o.stdin)]), { isTTY: false })
   return { stdout, stderr, stdin, cwd: '/w', out: () => out, err: () => err }
 }
+
+const sessionStart = {
+  key: FAKE_SESSION_ID,
+  resolvedProfileHash: 'h',
+  preset: 'standard',
+  agnesVersion: '0.1.0',
+  commit: 'a'.repeat(40),
+}
+
+/** The session events of a stream-json log, without its result line. */
+const streamed = (out: string): EventEnvelope[] =>
+  out
+    .trimEnd()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+    .flatMap((line) => (line.schema === 'agnes-cli-event/v1' ? [line.event] : []))
 
 describe('runPrint in text mode', () => {
   it.each([
@@ -298,8 +315,20 @@ describe('runPrint in text mode', () => {
         params: { sessionId: FAKE_SESSION_ID },
       }),
     )
-    for (const flag of ['--ephemeral', '--standalone'])
-      expect(() => parseArgs(['-p', flag, '--keep-background-jobs'])).toThrow('daemon-backed')
+    // A home that goes with the run has nowhere to keep them, and only a print run ends by itself.
+    for (const argv of [['-p', '--ephemeral'], ['-p', '--standalone', '--ephemeral'], ['--standalone']])
+      expect(() => parseArgs([...argv, '--keep-background-jobs']), argv.join(' ')).toThrow(
+        '--keep-background-jobs',
+      )
+  })
+
+  it('leaves the session to the private host, which keeps the jobs, instead of detaching from it', async () => {
+    const ep = scriptedEndpoint()
+    const o = io()
+    const argv = ['-p', 'serve', '--standalone', '--keep-background-jobs']
+    expect(await runPrint(await booted(ep), parseArgs(argv), o)).toBe(0)
+    expect(ep.calls.map((c) => c.method)).not.toContain('_agnes/v1/session.detach')
+    expect(o.err()).not.toContain('detach')
   })
 
   it.each(['success', 'failure', 'timeout', 'signal'])(
@@ -357,6 +386,39 @@ describe('runPrint in text mode', () => {
       prompt: Array<{ text: string }>
     }
     expect(prompt.prompt).toEqual([{ type: 'text', text: 'from the pipe' }])
+  })
+
+  it('--prompt-file sends the request --prompt "$(cat file)" sends, and refuses a file it will not read', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agh-prompt-file-'))
+    try {
+      // Command substitution drops every trailing newline and nothing else; so does the file form.
+      const text = '- task with a leading dash\n\n  indented line, then server.py \n'
+      writeFileSync(join(dir, 'task.txt'), `${text}\n\n`)
+      const sent = async (argv: string[]) => {
+        const ep = scriptedEndpoint()
+        expect(await runPrint(await booted(ep), parseArgs(argv), { ...io(), cwd: dir })).toBe(0)
+        return ep.calls.find((c) => c.method === 'session/prompt')?.params as { prompt: unknown }
+      }
+      const fromFile = await sent(['-p', '--prompt-file', 'task.txt'])
+      expect(fromFile.prompt).toEqual([{ type: 'text', text: text.slice(0, -1) }])
+      expect(fromFile).toEqual(await sent(['-p', '--prompt', text.slice(0, -1)]))
+
+      symlinkSync(join(dir, 'task.txt'), join(dir, 'link.txt'))
+      for (const file of ['link.txt', 'missing.txt', '.']) {
+        const ep = scriptedEndpoint()
+        const e = await runPrint(await booted(ep), parseArgs(['-p', '--prompt-file', file]), {
+          ...io(),
+          cwd: dir,
+        }).catch((x: unknown) => x)
+        expect(e, file).toMatchObject({ name: 'UsageError', code: 2 })
+        expect(
+          ep.calls.map((c) => c.method),
+          file,
+        ).not.toContain('session/new')
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   // A positional prompt plus a stdin that never closes is a silent hang; text mode says why on
@@ -746,6 +808,53 @@ describe('runPrint in text mode', () => {
       throw Object.assign(new Error('SESSION_BUSY'), { code: -32004, data: { code: 'SESSION_BUSY' } })
     })
     await expect(runPrint(await booted(ep), parseArgs(['-p', 'q']), io())).rejects.toThrow(/SESSION_BUSY/)
+  })
+
+  // What a run did before its prompt is in its log too: which build and preset, which permission, which
+  // model. The attach replays those rows before it answers, not after.
+  it('stream-json prints the whole ledger of a new session, from its first row', async () => {
+    const ep = scriptedEndpoint({
+      opening: [
+        ['session/start', sessionStart],
+        ['x/agnes/code-mode/kernel', { alive: false, reason: 'session-start' }],
+      ],
+      reply: 'today',
+    })
+    const o = io()
+    expect(await runPrint(await booted(ep), parseArgs(['-p', 'q', '--mode', 'stream-json']), o)).toBe(0)
+    const events = streamed(o.out())
+    expect(events[0]).toMatchObject({ type: 'session/start', data: sessionStart })
+    expect(events[1]).toMatchObject({ type: 'x/agnes/code-mode/kernel' })
+    expect(events.map((event) => event.seq)).toEqual(events.map((_, index) => index + 1))
+  })
+
+  it('stream-json opens with the row of the resumed session and replays nothing else', async () => {
+    const rows = {
+      opening: [
+        ['session/start', { ...sessionStart, key: 'source' }],
+        ['x/agnes/code-mode/kernel', { alive: false, reason: 'session-start' }],
+        ['session/start', sessionStart],
+        ['x/agnes/code-mode/kernel', { alive: false, reason: 'session-start' }],
+      ] as Array<[string, Record<string, unknown>]>,
+      history: 'yesterday',
+      reply: 'today',
+      slowRows: true,
+    }
+    const args = ['-p', 'q', '--resume', FAKE_SESSION_ID]
+    const o = io()
+    await runPrint(await booted(scriptedEndpoint(rows)), parseArgs([...args, '--mode', 'stream-json']), o)
+    const events = streamed(o.out())
+    expect(events.slice(0, 2)).toMatchObject([
+      { type: 'session/start', data: sessionStart },
+      { type: 'turn/start' },
+    ])
+    expect(events.filter((event) => event.type === 'session/start')).toHaveLength(1)
+    expect(JSON.stringify(events)).not.toContain('yesterday')
+
+    // The other modes print an answer, not a log.
+    const json = io()
+    await runPrint(await booted(scriptedEndpoint(rows)), parseArgs([...args, '--mode', 'json']), json)
+    expect(json.out()).not.toContain('session/start')
   })
 
   // A resumed session replays its whole transcript through the attach. Without the sequence

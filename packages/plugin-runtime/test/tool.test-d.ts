@@ -225,6 +225,7 @@ describe('tool types', () => {
       | 'timeoutMs'
       | 'defaultTimeoutMs'
       | 'collapseRepeatedOutput'
+      | 'editEcho'
       | 'outputMaxBytes'
       | 'turnTimeLimit'
       | 'lease'

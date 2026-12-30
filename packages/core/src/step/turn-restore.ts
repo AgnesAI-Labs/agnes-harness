@@ -4,8 +4,8 @@ import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { Actor } from '@agnes/protocol'
 import { restoreTurnMcpCatalog } from '../execution/turn/mcp-catalog.js'
 import type { RequestHeaderData } from '../request/derive.js'
-import { isUnattendedRefuse, UNATTENDED_ACTOR_ATTR, unattendedInput } from './inbox.js'
-import { toolsForAttendance } from './model-tools.js'
+import { isUnattendedRefuse, UNATTENDED_ACTOR_ATTR, unattendedTrigger } from './inbox.js'
+import { shellWithoutDescription, toolsForAttendance } from './model-tools.js'
 import type { SessionImpl, TurnMemory } from './session.js'
 import { turnTimeLimit } from './time-limit.js'
 import { liveTurn } from './turn-view.js'
@@ -23,12 +23,20 @@ type TurnTrigger = { actor?: Pick<Actor, 'attrs'> | undefined; origin?: string |
  * its frozen catalog holds no `requiresUser` tool, and request assembly adds the unattended-run
  * note (see `isUnattended`). An attended turn is returned unchanged.
  */
-export function attend(turn: TurnMemory, source: TurnTrigger | Pick<Actor, 'attrs'> | undefined): TurnMemory {
+export function attend(
+  turn: TurnMemory,
+  source: TurnTrigger | Pick<Actor, 'attrs'> | undefined,
+  s?: Pick<SessionImpl, 'preset' | 'yolo' | 'd'>,
+): TurnMemory {
   const input = source && 'attrs' in source ? { actor: source } : source
+  if (!unattendedTrigger(input)) return turn
   const refuse = isUnattendedRefuse(input)
-  if (!refuse && !unattendedInput(input?.actor)) return turn
   const callback = input?.actor?.attrs?.clarificationCallback === 'available'
-  const narrowed = { ...turn, snapshot: toolsForAttendance(turn.snapshot, true, callback) }
+  const snapshot = toolsForAttendance(turn.snapshot, true, callback)
+  const narrowed = {
+    ...turn,
+    snapshot: s && !callback && hidesShellDescription(s) ? shellWithoutDescription(snapshot) : snapshot,
+  }
   if (callback) callbackTurns.add(narrowed)
   unattendedTurns.set(
     narrowed,
@@ -37,11 +45,26 @@ export function attend(turn: TurnMemory, source: TurnTrigger | Pick<Actor, 'attr
   return narrowed
 }
 
+/** Under full access with no command rules nothing asks for approval, so nobody reads the text. */
+function hidesShellDescription(s: Pick<SessionImpl, 'preset' | 'yolo' | 'd'>): boolean {
+  return (
+    s.preset.model.unattended === 'result' &&
+    s.yolo &&
+    !s.d.outwardCommandRules &&
+    !s.preset.approval.commandTable?.length
+  )
+}
+
 export const turnRefusesApproval = (turn: TurnMemory | null) =>
   turn !== null && unattendedTurns.get(liveTurn(turn)) === 'refuse'
 
 export function isUnattended(turn: TurnMemory): boolean {
   return unattendedTurns.has(liveTurn(turn))
+}
+
+/** Nobody attends the turn and its preset asks such a run for its result only. */
+export function resultOnly(s: Pick<SessionImpl, 'preset'>, turn: TurnMemory): boolean {
+  return s.preset.model.unattended === 'result' && isUnattended(turn)
 }
 
 /** Whether the session's open turn has nobody attending it; no open turn is attended. */
@@ -96,7 +119,7 @@ export function childInputActor(parent: Pick<SessionImpl, 'turn'>, actor: Actor)
 
 /** Recovery reads the declaration back from the trigger row itself, never from process memory. */
 export async function attendRecovered(s: SessionImpl, op: OpStateObj, turn: TurnMemory): Promise<TurnMemory> {
-  const attended = attend(turn, await inputTrigger(s, op))
+  const attended = attend(turn, await inputTrigger(s, op), s)
   await restoreTurnMcpCatalog(s, op, attended)
   return attended
 }
