@@ -69,6 +69,7 @@ describe('line numbers copied from read', () => {
     ['only some lines of the replacement carry one', '2\tbeta', '2\tBETA\nnew'],
     ['the replacement starts at another number', '2\tbeta', '7\tBETA'],
     ['the numbers of the replacement go back', '2\tbeta', '2\tBETA\n1\tnew'],
+    ['the replacement jumps into a data column', '2\tbeta', '2\tBETA\n2026\trevenue'],
   ])('refuses when %s', async (_name, oldText, newText) => {
     expect(await once('alpha\nbeta\ngamma\n', oldText, newText)).toBe(NOT_FOUND)
   })

@@ -31,7 +31,8 @@ export function withoutLineNumbers(oldText: string, newText: string) {
   if (!search.trim() || lineNumbers(search) !== undefined) return
   const to = lineNumbers(newText)
   if (to === undefined) return { oldText: search, newText }
-  if (to && to[0] === from[0] && to.every((n, i) => i === 0 || n >= to[i - 1]!))
+  // Insertions may repeat a number. A gap may instead start a numeric data column.
+  if (to && to[0] === from[0] && to.every((n, i) => i === 0 || n === to[i - 1] || n === to[i - 1]! + 1))
     return { oldText: search, newText: strip(newText) }
 }
 
