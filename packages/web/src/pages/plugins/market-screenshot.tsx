@@ -14,7 +14,10 @@ import { galleries } from './market-images.js'
 import { MarketScenario } from './market-scenario.js'
 
 type Showcase = NonNullable<NonNullable<PackageCatalogPage['communityIndex']>['showcases']>[number]
-export const MarketShowcases = createContext<ReadonlyMap<string, Showcase>>(new Map())
+export const MarketShowcases = createContext<{ byId: ReadonlyMap<string, Showcase>; attempt: number }>({
+  byId: new Map(),
+  attempt: 0,
+})
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
 type Props = { id: string; name: string; t: Text; detail?: boolean; onView?: (trigger: HTMLElement) => void }
@@ -52,7 +55,7 @@ function Usage({ name, t, onView, detail, example: scenario }: { example: Scenar
 /** Usage panels lead to selectable, copyable examples. Only actual UI has a zoom control. */
 export function MarketScreenshot(props: Props) {
   const { id } = props
-  const data = useContext(MarketShowcases).get(id)
+  const data = useContext(MarketShowcases).byId.get(id)
   const shots = data?.gallery
     ? data.gallery.map(({ thumb, src }) => ({
         thumb: `/market-gallery/${thumb}.webp`,
@@ -78,8 +81,10 @@ function Gallery({
   fallback: React.ReactNode
 }) {
   const [index, setIndex] = useState<number>()
-  const [failed, setFailed] = useState(false)
-  if (failed) return fallback
+  // A manual refresh can reuse the same index. Only retry images that failed on the last attempt.
+  const { attempt } = useContext(MarketShowcases)
+  const [failedAttempt, setFailedAttempt] = useState<number>()
+  if (failedAttempt === attempt) return fallback
   const label = t('market.shot.interface')
   const items = shots.map(({ src, thumb }, i) => ({
     src,
@@ -87,7 +92,13 @@ function Gallery({
     alt: `${name} · ${label} ${i + 1}/${shots.length}`,
   }))
   return (
-    <div className="market-screens" onErrorCapture={() => setFailed(true)}>
+    <div
+      className="market-screens"
+      onErrorCapture={() => {
+        setIndex(undefined)
+        setFailedAttempt(attempt)
+      }}
+    >
       {items.slice(0, detail ? items.length : 1).map(({ thumb, alt }, i) => (
         <Button
           key={thumb}

@@ -50,9 +50,17 @@ function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: stri
   const [importSource, setImportSource] = useState<string | null>(null)
   const [source, setSource] = useState<PluginSource | ''>('')
   const { snapshot, failed } = useCommunityDiscovery(view)
+  const [attempt, setAttempt] = useState(0)
+  const refreshMarket = () => {
+    setAttempt((current) => current + 1)
+    void view.refreshCommunityIndex()
+  }
   const showcases = useMemo(
-    () => new Map(snapshot?.showcases?.map((row) => [`community:${row.id}`, row])),
-    [snapshot?.showcases],
+    () => ({
+      byId: new Map(snapshot?.showcases?.map((row) => [`community:${row.id}`, row])),
+      attempt,
+    }),
+    [snapshot?.showcases, attempt],
   )
   const pages = usePushStack()
   const segment = pages.stack.find((id) => pluginPage(id)?.kind === 'market-overview')
@@ -296,7 +304,7 @@ function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: stri
               label={t('refresh')}
               data-testid="market-refresh"
               disabled={refreshingCommunity}
-              onClick={() => void view.refreshCommunityIndex()}
+              onClick={refreshMarket}
             />
           ) : undefined
         }
@@ -316,7 +324,7 @@ function MarketBrowser({ view, t, storageKey }: MarketProps & { storageKey: stri
             size="small"
             data-testid="market-refresh-retry"
             disabled={refreshingCommunity}
-            onClick={() => void view.refreshCommunityIndex()}
+            onClick={refreshMarket}
           >
             {t('skill.market.retry')}
           </Button>

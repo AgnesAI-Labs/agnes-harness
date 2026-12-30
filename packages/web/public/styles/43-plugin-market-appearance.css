@@ -60,77 +60,21 @@
   .plugins-page-panel[data-plugin-tab="market"] {
     --market-brand: var(--agnes-brand-primary);
     --market-tint: color-mix(in srgb, var(--market-brand) 9%, var(--agnes-bg-surface));
-    --market-control: 2.5rem;
     --market-pin-size: 2rem;
     --market-action: 1.875rem;
     --market-switch: 1.625rem;
     --market-tab-height: calc(max(54px, 1.375rem + 2 * var(--s16)) + var(--s4) + 2px);
+    gap: var(--s16);
     container-type: inline-size;
-    gap: 23px;
   }
-  .plugins-page-panel[data-plugin-tab="market"] .plugin-catalog-toolbar[data-testid="plugin-toolbar"] {
-    flex-wrap: wrap;
-    gap: var(--s8);
-
-    /* The scroll-tabs row contains 4px focus padding, the tab, and two one-pixel rules. */
-    @media (min-width: 761px) {
-      position: sticky;
-      top: var(--market-tab-height);
-      z-index: 3;
-      padding-block: var(--s8);
-      margin-block: calc(-1 * var(--s8));
-      background: var(--agnes-bg-page);
-    }
-    & .agh-search-bar-filters {
-      gap: var(--s8);
-      flex-wrap: wrap;
-    }
-    & .plugin-source-filter {
-      order: 0;
-    }
-    & :is(.plugin-toolbar-select, .plugin-market-refresh, .agh-search-bar-field > input) {
-      height: var(--market-control);
-      min-height: var(--market-control);
-      border: 1px solid var(--agnes-line-primary);
-      border-radius: var(--radius-md);
-      background: var(--agnes-input-surface);
-    }
-    & .plugin-market-refresh {
-      width: var(--market-control);
-      color: var(--agnes-text-secondary);
-    }
-    & .plugin-toolbar-select {
-      gap: var(--s8);
-      padding-inline: 13px var(--s10);
-      font-size: var(--font-size-sm);
-    }
-    & .agh-popup-chevrons {
-      width: 14px;
-      color: currentColor;
-    }
-    & .agh-search-bar-field {
-      min-width: 0;
-    }
-    & .agh-search-bar-field > svg {
-      inset-inline: var(--s12) auto;
-      width: 17px;
-      height: 17px;
-      color: var(--agnes-text-secondary);
-    }
-    & .agh-search-bar-field > input {
-      padding-inline: 2.5rem var(--s12);
-      font-size: var(--font-size-body);
-    }
-    & .agh-search-bar-field > input::placeholder {
-      color: var(--agnes-text-secondary);
-      opacity: 0.88;
-    }
-    & .agh-search-bar-field > input:focus-visible {
-      border-color: var(--agnes-brand-primary);
+  /* The catalog panel shares the installed tab's grid row on wide screens. */
+  @media (min-width: 1200px) {
+    .market-results {
+      container-type: inline-size;
     }
   }
   .market-results :is(button, input, [tabindex]) {
-    scroll-margin-top: calc(var(--market-tab-height) + var(--market-control) + var(--s24));
+    scroll-margin-top: calc(var(--market-tab-height) + var(--s24));
   }
   .market-results,
   .market-section {
@@ -266,13 +210,13 @@
     color: var(--agnes-text-primary);
   }
   .market-section-heading .market-updates[aria-pressed="true"] {
-    color: var(--market-brand);
+    color: var(--agnes-text-emphasis);
     background: var(--market-tint);
   }
   .plugins-page-panel[data-plugin-tab="market"]
     :is(.market-pin, .market-section-heading .agh-btn, .plugin-catalog-toolbar .plugin-market-refresh):hover {
     background: var(--agnes-bg-fill);
-    color: var(--market-brand);
+    color: var(--agnes-text-emphasis);
   }
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-gallery {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -341,8 +285,8 @@
     padding-inline: var(--s4);
     border-radius: var(--s4);
     font-weight: var(--font-weight-medium);
-    color: var(--agnes-brand-primary);
-    background: color-mix(in srgb, currentColor 9%, transparent);
+    color: var(--agnes-text-emphasis);
+    background: color-mix(in srgb, var(--agnes-brand-primary) 9%, transparent);
   }
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card h3 {
     font-size: 0.90625rem;
@@ -373,7 +317,7 @@
       border-radius: var(--s8);
     }
     &:hover {
-      color: var(--market-brand);
+      color: var(--agnes-text-emphasis);
     }
     &:focus-visible {
       outline: none;
@@ -433,7 +377,7 @@
     padding-inline: var(--s12);
     border: 0;
     border-radius: var(--s8);
-    color: var(--market-brand);
+    color: var(--agnes-text-emphasis);
     background: var(--market-tint);
     box-shadow: none;
     font-size: 0.78125rem;
@@ -522,21 +466,6 @@
     .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card {
       padding: 13px;
     }
-    .plugins-page-panel[data-plugin-tab="market"] .plugin-catalog-toolbar .agh-search-bar-field {
-      flex-basis: 100%;
-    }
-    .plugins-page-panel[data-plugin-tab="market"]
-      .plugin-catalog-toolbar[data-testid="plugin-toolbar"]
-      .agh-search-bar-filters {
-      flex: 1 1 100%;
-    }
-    .plugins-page-panel[data-plugin-tab="market"]
-      .plugin-catalog-toolbar[data-testid="plugin-toolbar"]
-      .plugin-toolbar-select {
-      flex: 1 1 0;
-      padding-inline: var(--s8);
-      min-width: 0;
-    }
   }
   @container (width < 496px) {
     .market-results {
@@ -550,17 +479,8 @@
       grid-template-columns: minmax(0, 1fr);
     }
   }
-  @media (max-width: 600px), (pointer: coarse) {
-    .plugins-page-panel[data-plugin-tab="market"]
-      .plugin-catalog-toolbar[data-testid="plugin-toolbar"]
-      .agh-search-bar-field
-      > input {
-      font-size: 1rem;
-    }
-  }
   @media (pointer: coarse) {
     .plugins-page-panel[data-plugin-tab="market"] {
-      --market-control: var(--control-height-touch);
       --market-pin-size: var(--control-height-touch);
       --market-action: var(--control-height-touch);
       --market-switch: var(--control-height-touch);
