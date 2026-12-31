@@ -95,7 +95,7 @@ it.each([
     ).toBe(true)
     expect(result.entries.find((entry) => entry.id === '@agnes/skill-helper')).toMatchObject({
       id: '@agnes/skill-helper',
-      version: '0.3.2',
+      version: '0.3.3',
       sourceId: 'builtin-plugins',
       source: { type: 'file', ref: 'file:./bundled-plugins/skill-helper' },
     })

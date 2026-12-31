@@ -8,6 +8,7 @@ import {
   segment,
   stage,
 } from './src/content.mjs'
+import { englishFailure } from './src/english.mjs'
 import { array, boolean, enumeration, object, optional, string } from './src/schema.mjs'
 import { sourceAdapters, sourceKind } from './src/sources.mjs'
 
@@ -27,7 +28,7 @@ const meta = (readOnly) => ({
   discoveryGroup: 'Skill management',
   requiresApproval: readOnly ? 'never' : 'always',
 })
-const hints = {
+export const hints = {
   E_PACKAGE_SOURCE: '候选来源或文件不符合要求，请检查文件路径、UTF-8 大小和清单，不要重复提交相同参数。',
   E_PACKAGE_PREVIEW_STALE: '候选已变化，请重新读取当前候选及摘要后再编辑或提交。',
   SKILL_INSTALL_SESSION_NOT_ATTACHED: '当前会话事件订阅未连接，请刷新当前窗口重新连接后再安装。',
@@ -76,13 +77,15 @@ const hints = {
 function failure(value) {
   const code =
     typeof value === 'string' && /^[A-Z][A-Z0-9_]{1,80}$/.test(value) ? value : 'SKILL_HELPER_FAILED'
+  const renamable = RENAMABLE.includes(code)
   return {
     code,
-    retryable: RENAMABLE.includes(code),
+    retryable: renamable,
     message: hints[code] ?? '操作未完成，请检查来源和错误码；条件改变前不要重试。',
-    nextAction: RENAMABLE.includes(code)
+    nextAction: renamable
       ? '保留 SKILL.md 中的中文显示名；这是目录名问题，不是安装失败：按规则换一个合规 name 重新调用一次；本地目录导入则请用户把目录改名后再导入，不要用 shell 复制绕过。仍失败时报告并停止。'
       : '报告错误并停止本次流程。不要换路径反复调用，不要通过 creator/create 重建已有 Skill，也不要用 shell 复制绕过拒绝。只有原因解决或用户明确要求后才重新尝试。',
+    localized: { en: englishFailure(code, renamable) },
   }
 }
 const result = (value, failed = ['failed', 'interrupted', 'cancelled'].includes(value.state)) => {
@@ -178,6 +181,7 @@ export function createTools({ adapters = sourceAdapters } = {}) {
           ...prepared,
           ...(acquired.commit ? { sourceCommit: acquired.commit } : {}),
           ...(acquired.message ? { note: acquired.message } : {}),
+          ...(acquired.localized ? { localized: { en: { note: acquired.localized.en.message } } } : {}),
           stagedDirectory: directory,
         }
       },

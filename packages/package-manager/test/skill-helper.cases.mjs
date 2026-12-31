@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { deflateRawSync } from 'node:zlib'
-import { CREATOR_URL, createTools, skillHelper } from '../bundled-plugins/skill-helper/index.mjs'
+import { CREATOR_URL, createTools, hints, skillHelper } from '../bundled-plugins/skill-helper/index.mjs'
 import { checkedFiles, LIMITS } from '../bundled-plugins/skill-helper/src/content.mjs'
 import { github, githubLocation } from '../bundled-plugins/skill-helper/src/github.mjs'
 import { sourceKind } from '../bundled-plugins/skill-helper/src/sources.mjs'
@@ -323,6 +323,34 @@ export function registerSkillHelperTests(test) {
     const r = await run('import', { source: './demo' }, x.ctx)
     assert.equal(r.structured.code, 'SKILL_INSTALL_REJECTED')
     assert.ok(r.structured.message.includes('未获批准'))
+  })
+  test('every import refusal carries its text in both languages under the same code', async () => {
+    const han = /[\u4e00-\u9fff]/
+    const fallback = (await failed('SOMETHING_NEW')).localized.en.message
+    async function failed(code) {
+      const x = context()
+      x.ctx.skillInstall.request = async () => {
+        throw { code }
+      }
+      return (await run('import', { source: './demo' }, x.ctx)).structured
+    }
+    for (const code of [...Object.keys(hints), 'SOMETHING_NEW']) {
+      const refusal = await failed(code)
+      assert.equal(refusal.state, 'failed')
+      assert.equal(refusal.code, code)
+      assert.match(refusal.message, han)
+      assert.match(refusal.nextAction, han)
+      const { en } = refusal.localized
+      assert.deepEqual(Object.keys(en), ['message', 'nextAction'])
+      assert.doesNotMatch(en.message + en.nextAction, han)
+      assert.equal(en.message === fallback, code === 'SOMETHING_NEW', `${code} has no English text`)
+    }
+  })
+  test('a source with several Skills asks for the folder in both languages', () => {
+    const several = archive(zip(['a/SKILL.md', 'b/SKILL.md'].map((path) => ({ path, content: doc }))))
+    assert.equal(several.state, 'selection_required')
+    assert.match(several.message, /请选择/)
+    assert.match(several.localized.en.message, /^Choose one Skill subfolder/)
   })
   test('tools taking a directory name state the naming rule up front', () => {
     for (const name of ['skill_helper_import', 'skill_helper_create'])
