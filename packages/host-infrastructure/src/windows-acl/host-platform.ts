@@ -1,11 +1,15 @@
 // The production adapters of the Windows execution authority: the native ACL primitives of
 // `@agnes/system-node`, NTFS paths and this process's identity. Only a Windows Host creates them.
 import { realpathSync } from 'node:fs'
-import { lstat, mkdir, rm } from 'node:fs/promises'
+import { lstat, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { hasPrivateDaclSync, windowsEnsurePrivateDirectorySync } from '@agnes/system-node'
+import {
+  createPrivateDirectorySync,
+  hasPrivateDaclSync,
+  windowsEnsurePrivateDirectorySync,
+} from '@agnes/system-node'
 import { readWindowsObjectIdentity } from '@agnes/system-node/windows-acl'
 import { createWindowsAclWorker } from '@agnes/system-node/windows-acl-worker'
 import { windowsProcessIdentity } from '../adapters/process-identity-win32.js'
@@ -27,7 +31,7 @@ export async function windowsAclHostPlatform(pid: number): Promise<WindowsAclPla
         throw aclError('E_ACL_STATE_UNSAFE', 'An AGH private directory is not private to this account')
     },
     createDirectory: async (path: string) => {
-      await mkdir(path)
+      createPrivateDirectorySync(path)
     },
     removeDirectory: (path: string) => rm(path, { recursive: true, force: true, maxRetries: 5 }),
     self: Object.freeze({ pid, startId: identity.startId }),

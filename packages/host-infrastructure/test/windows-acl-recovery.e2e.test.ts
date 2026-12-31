@@ -2,10 +2,15 @@
 // journal and nested roots, with the native ACL primitives and real process identities. Directories
 // are synthetic, under the system temporary directory.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, win32 } from 'node:path'
-import { hasPrivateDaclSync, windowsEnsurePrivateDirectorySync } from '@agnes/system-node'
+import {
+  createPrivateDirectorySync,
+  hasPrivateDaclSync,
+  windowsEnsurePrivateDirectorySync,
+} from '@agnes/system-node'
 import {
   applyWindowsAclGrant,
   inspectWindowsAcl,
@@ -20,6 +25,7 @@ import {
   type WindowsAclPlatform,
   WindowsExecutionAuthority,
 } from '../src/windows-acl/authority.js'
+import { windowsAclHostPlatform } from '../src/windows-acl/host-platform.js'
 import type { WindowsAclStateFiles } from '../src/windows-acl/journal.js'
 import { FaultyFiles, leaveLock, writeLease } from './fixtures/windows-acl-fakes.js'
 
@@ -42,7 +48,7 @@ async function hostPlatform(pid = process.pid): Promise<WindowsAclPlatform> {
       if (lstatSync(path).isSymbolicLink() || !hasPrivateDaclSync(path))
         throw Object.assign(new Error(`${path} is not private`), { code: 'E_ACL_STATE_UNSAFE' })
     },
-    createDirectory: async (path) => mkdirSync(path),
+    createDirectory: async (path) => createPrivateDirectorySync(path),
     removeDirectory: async (path) => rmSync(path, { recursive: true, force: true, maxRetries: 5 }),
     self: { pid, startId: identity.startId },
     processIdentity: windowsProcessIdentity,
@@ -133,6 +139,46 @@ describe.skipIf(process.platform !== 'win32')('Windows execution authority on NT
     expect(await authority.inspect(workspace)).toMatchObject({ state: 'active' })
     expect((await repairFully(authority, workspace)).state).toBe('revoked')
     expect(described(workspace)).toEqual(original)
+  })
+
+  it('creates and revokes a lease temp directory under real LOCALAPPDATA', async () => {
+    const localAppData = process.env.LOCALAPPDATA
+    expect(localAppData).toBeTruthy()
+    if (!localAppData) throw new Error('LOCALAPPDATA is not set')
+    const localRoot = join(localAppData, 'AgnesHarness', `acl-temp-regression-${randomUUID()}`)
+    try {
+      const workspace = directory('work')
+      const original = described(workspace)
+      const authority = new WindowsExecutionAuthority({
+        stateRoot: join(base, 'state'),
+        tempRoot: join(localRoot, 'v1'),
+        privateRoots: [join(base, 'home')],
+        native: realNative,
+        platform: await windowsAclHostPlatform(process.pid),
+        lockWaitMs: 2_000,
+      })
+      const lease = await authority.acquire(writeLease(workspace))
+      const claim = claimWindowsLaunchPermit(await lease.prepareLaunch())
+      const [, tempSid] = claim.writeSids
+      const leaseTemp = lease.tempRoot ?? ''
+      expect(leaseTemp).toBeTruthy()
+      const tempSddl = sddl(leaseTemp)
+      expect(tempSddl).toContain(tempSid)
+      expect(tempSddl).toMatch(/D:P/)
+      writeFileSync(join(leaseTemp, 'probe.txt'), 'probe')
+      mkdirSync(join(leaseTemp, 'nested'))
+      writeFileSync(join(leaseTemp, 'nested', 'deep.txt'), 'deep')
+      claim.started(Promise.resolve())
+      await lease.close()
+      expect(() => lstatSync(leaseTemp)).toThrow()
+      expect((await repairFully(authority, workspace)).state).toBe('revoked')
+      expect(described(workspace)).toEqual(original)
+    } finally {
+      try {
+        execFileSync('icacls', [localRoot, '/reset', '/T', '/C', '/Q'], { stdio: 'ignore' })
+      } catch {}
+      rmSync(localRoot, { recursive: true, force: true, maxRetries: 5 })
+    }
   })
 
   it('an interrupted grant needs attention after a restart and repairs to the original', async () => {

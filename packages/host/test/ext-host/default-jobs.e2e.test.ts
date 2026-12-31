@@ -198,7 +198,13 @@ it.skipIf(process.platform === 'win32')(
       const ran = await control({ operation: 'run', command: 'echo run-$((6*7))' }, 'run-once')
       const runId = (ran.output as { id: string }).id
       expect(ran.output).toMatchObject({ owner: 'human', kind: 'shell' })
-      await expect.poll(async () => JSON.stringify(await readJobs(runId))).toContain('run-42')
+      await expect
+        .poll(async () => {
+          const reply = await readJobs(runId)
+          const output = reply.output as { job: { status: string } }
+          return { status: output.job.status, hasOutput: JSON.stringify(reply).includes('run-42') }
+        })
+        .toEqual({ status: 'completed', hasOutput: true })
       const finished = (await readJobs(runId)).output as {
         job: { status: string; code: number }
         completions: { id: string }[]
