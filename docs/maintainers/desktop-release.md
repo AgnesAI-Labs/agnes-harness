@@ -19,6 +19,9 @@ Confirm these requirements before you start a release:
 - For private QA installer delivery (`mode: qa`), configure two repository secrets targeting a dedicated **Private** GitHub repository:
 	- `AGH_QA_RELEASE_REPO`: `<owner>/<repo>` slug of the private QA repository. Initialize its default branch with at least one commit so release tags can attach, store it as a repository secret so workflow logs mask the repository name, and keep Immutable Releases disabled on that repository so same-commit reruns and cleanup jobs can overwrite or delete old QA assets.
 	- `AGH_QA_RELEASE_TOKEN`: fine-grained personal access token or single-repository GitHub App token scoped strictly to that private repository with `Contents: Read and write` and `Metadata: Read-only` permissions. Grant QA engineers `Read` access on the private QA repository to download test builds.
+- For optional Feishu/Lark QA release notifications (`mode: qa`), configure these repository secrets:
+	- `AGH_QA_FEISHU_WEBHOOK_URL` (optional): custom Feishu/Lark group bot webhook URL used to post a completion card after a private QA release publishes. Leave unset to skip Feishu notifications without failing the workflow.
+	- `AGH_QA_FEISHU_WEBHOOK_SECRET` (optional): signing secret for the custom Feishu/Lark bot. Recommended when `AGH_QA_FEISHU_WEBHOOK_URL` is configured with signature verification enabled.
 - For macOS signing bundle packing and encrypted offline backup, install OpenSSL 3 via Homebrew (`brew install openssl@3`); stock macOS `/usr/bin/openssl` is LibreSSL and lacks Ed25519 keygen and `-pbkdf2`.
 - For local builds or end-to-end verification, run `mise trust` and `mise install` at the repository root so Node matches `.node-version` and pnpm matches `package.json`.
 - For local Windows installer builds, install Inno Setup 6 (`ISCC.exe`) or set `ISCC_PATH`.
