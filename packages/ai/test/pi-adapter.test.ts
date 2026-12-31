@@ -1965,6 +1965,26 @@ describe('request deadlines', () => {
     ])
   })
 
+  // The caller owns the retry of an answer that started and then went silent, whatever it had sent.
+  it.each([
+    ['a compatible endpoint', route, 600_000],
+    ['the Agnes gateway', agnes, 600_000],
+    ['a shorter idle setting', { ...route, networkTimeouts: { streamIdleMs: 60_000 } }, 60_000],
+  ])('silence after a little reasoning is one retryable TIMEOUT: %s', async (_label, manual, silence) => {
+    let requests = 0
+    const stream = timed([[0, { type: 'thinking_delta', contentIndex: 0, delta: 'plan', partial }]])
+    const adapter = bound({
+      manualRoutes: [manual],
+      maxRetries: 5,
+      streamImpl: () => {
+        requests++
+        return stream()
+      },
+    })
+    expect(await play(adapter, { openAt: silence - 1, overBy: silence })).toEqual([idleTimeout])
+    expect(requests).toBe(1)
+  })
+
   it('no content before firstContentMs is TIMEOUT', async () => {
     const adapter = bound({
       manualRoutes: [agnes],

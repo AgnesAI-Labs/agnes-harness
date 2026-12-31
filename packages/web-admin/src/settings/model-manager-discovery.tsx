@@ -27,6 +27,17 @@ export function modelSearchLabels() {
   }
 }
 
+/** The host's fallback limits, saved while nobody had described the model. */
+const hasFallbackLimits = (model: ConfigModel) => model.contextWindow === 128_000 && model.maxTokens === 8_192
+
+/** Selected rows keep their draft, except for fallback limits that the endpoint can now replace. */
+function refreshLimits(model: ConfigModel, listed: ConfigModel | undefined): ConfigModel {
+  if (!listed?.contextWindow || !listed.maxTokens || !hasFallbackLimits(model) || hasFallbackLimits(listed))
+    return model
+  const { limitsUserOverride: _echo, ...rest } = model
+  return { ...rest, contextWindow: listed.contextWindow, maxTokens: listed.maxTokens }
+}
+
 type Preview = { loading: true } | { loading: false; result: ConfigTestResult | undefined }
 
 type DiscoveryProps = {
@@ -34,6 +45,8 @@ type DiscoveryProps = {
   removed: ReadonlyMap<string, ConfigModel>
   retained: ReadonlyMap<string, ConfigModel> | undefined
   defaultId: string
+  /** The account declares its own models, so their limits come from this list. */
+  declares: boolean
   disabled: boolean
   discover: () => Promise<ConfigTestResult>
   onApply: (next: ConfigModel[], removed: Map<string, ConfigModel>) => void
@@ -44,6 +57,7 @@ export function ModelDiscovery({
   removed,
   retained,
   defaultId,
+  declares,
   disabled,
   discover,
   onApply,
@@ -119,11 +133,17 @@ export function ModelDiscovery({
     }
     setConfirming(false)
     setPreview(undefined)
-    if (!changes.size) return
+    const listed = new Map(
+      declares && result?.verified ? result.models.map((model) => [model.id, model]) : [],
+    )
+    const kept = models
+      .filter((model) => !removing(model))
+      .map((model) => refreshLimits(model, listed.get(model.id)))
+    if (!changes.size && kept.every((model, index) => model === models[index])) return
     const cache = new Map(removed)
     for (const model of removals) cache.set(model.id, model)
     for (const [id, checked] of changes) if (checked) cache.delete(id)
-    onApply([...models.filter((model) => !removing(model)), ...added], cache)
+    onApply([...kept, ...added], cache)
   }
 
   function renderChoice(model: ConfigModel) {

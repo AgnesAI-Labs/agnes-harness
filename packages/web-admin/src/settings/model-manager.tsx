@@ -262,6 +262,7 @@ export function AccountModelManager({
             removed={removed}
             retained={retained}
             defaultId={defaultId}
+            declares={allowAdd}
             disabled={disabled}
             discover={discover}
             onApply={(next, cache) => {

@@ -64,32 +64,27 @@ export const declaresModels = (entry: {
  */
 export const KEYLESS_CREDENTIAL = 'no-key'
 
-/** Capacity for a model nobody described; the account's model defaults can lower the budget. */
-const UNKNOWN_LIMITS = { contextWindow: 1_000_000, maxTokens: 128_000 } as const
 /**
- * Output for a model with a described window below the default and no described output limit. It
- * stays small: an output limit close to the window would make each request ask for all the estimated
- * remaining room, and an endpoint refuses the request when that estimate is a little too large.
+ * Capacity for a model nobody described. It stays cautious: an endpoint refuses a request whose
+ * output limit does not fit its real window, and a window assumed too large delays compaction until
+ * the endpoint refuses the whole conversation.
  */
-const DESCRIBED_WINDOW_MAX_TOKENS = 8_192
+const FALLBACK_LIMITS = { contextWindow: 128_000, maxTokens: 8_192 } as const
+/** A model described with a window this large is given room for long answers. */
+const LARGE_CONTEXT_WINDOW = 1_000_000
+const LARGE_WINDOW_MAX_TOKENS = 128_000
 
 /** Limits for a model that no table knows, given the window its endpoint or its user declared. */
-const unknownModelLimits = (
-  contextWindow: number | undefined,
-): { contextWindow: number; maxTokens: number } =>
-  contextWindow === undefined
-    ? UNKNOWN_LIMITS
-    : {
-        contextWindow,
-        maxTokens:
-          contextWindow >= UNKNOWN_LIMITS.contextWindow
-            ? UNKNOWN_LIMITS.maxTokens
-            : DESCRIBED_WINDOW_MAX_TOKENS,
-      }
+const unknownModelLimits = (contextWindow: number = FALLBACK_LIMITS.contextWindow) => ({
+  contextWindow,
+  maxTokens:
+    contextWindow >= LARGE_CONTEXT_WINDOW
+      ? LARGE_WINDOW_MAX_TOKENS
+      : Math.min(contextWindow, FALLBACK_LIMITS.maxTokens),
+})
 
-/** The fallback pair that earlier versions saved with an account. */
-const LEGACY_CONTEXT_WINDOW = 128_000
-const LEGACY_MAX_TOKENS = 8_192
+const hasFallbackLimits = (model: ConfigModel) =>
+  model.contextWindow === FALLBACK_LIMITS.contextWindow && model.maxTokens === FALLBACK_LIMITS.maxTokens
 const MAX_MODELS = 4096
 
 const declared = (id: string, knownModel: KnownModels, contextWindow?: number): ConfigModel => {
@@ -97,19 +92,9 @@ const declared = (id: string, knownModel: KnownModels, contextWindow?: number): 
   return { id, name: id, contextWindow: limits.contextWindow, maxTokens: limits.maxTokens }
 }
 
-const pickLimits = ({ contextWindow, maxTokens }: Pick<ConfigModel, 'contextWindow' | 'maxTokens'>) => ({
-  contextWindow,
-  maxTokens,
-})
-
 /** Older declared accounts materialized both fallback limits even when neither was set. */
 export function upgradeLegacyLimits(model: ConfigModel, knownModel: KnownModels): ConfigModel {
-  if (
-    model.limitsUserOverride ||
-    model.contextWindow !== LEGACY_CONTEXT_WINDOW ||
-    model.maxTokens !== LEGACY_MAX_TOKENS
-  )
-    return model
+  if (model.limitsUserOverride || !hasFallbackLimits(model)) return model
   const known = knownModel(model.id)
   return known ? { ...model, contextWindow: known.contextWindow, maxTokens: known.maxTokens } : model
 }
@@ -172,18 +157,10 @@ function compatibleModels(
     if (!chatModelAllowed(model.id)) throw new ConfigurationError('CONFIG_CHAT_MODEL_REQUIRED')
     const legacy = model.input && Object.keys(model).every((k) => ['id', 'name', 'input'].includes(k))
     const declaredModel = { ...declared(model.id, knownModel, model.contextWindow), ...model }
-    if (
-      model.maxTokens !== undefined &&
-      declaredModel.contextWindow === LEGACY_CONTEXT_WINDOW &&
-      declaredModel.maxTokens === LEGACY_MAX_TOKENS
-    )
+    // For a known model the pair is a choice: without the mark, the table values would replace it.
+    if (model.maxTokens !== undefined && knownModel(model.id) && hasFallbackLimits(declaredModel))
       declaredModel.limitsUserOverride = true
-    if (
-      selection?.modelSelection &&
-      !model.maxTokens &&
-      declaredModel.contextWindow &&
-      declaredModel.maxTokens
-    )
+    if (!model.maxTokens && declaredModel.contextWindow && declaredModel.maxTokens)
       declaredModel.maxTokens = Math.min(declaredModel.contextWindow, declaredModel.maxTokens)
     return { ...declaredModel, ...(legacy ? { inputUserOverride: true } : {}) }
   })
@@ -236,10 +213,9 @@ async function testCompatibleAccount(
       // What the endpoint reports wins, then what the catalogues know about the same id.
       const contextWindow = contexts.get(id) ?? catalog.get(id)?.contextWindow
       const savedModel = savedModels.get(id)
-      // A saved fallback pair is not a choice, so a window reported later replaces both of its limits.
-      const undescribed =
-        !deps.knownModel(id) &&
-        (!savedModel || isDeepStrictEqual(pickLimits(savedModel), pickLimits(UNKNOWN_LIMITS)))
+      // The saved fallback pair is not a choice, although earlier versions marked it as one when an
+      // editor sent it back. A window reported later replaces both of its limits.
+      const undescribed = !deps.knownModel(id) && (!savedModel || hasFallbackLimits(savedModel))
       const maxTokens =
         outputs.get(id) ??
         catalog.get(id)?.maxTokens ??
@@ -256,23 +232,23 @@ async function testCompatibleAccount(
       const maps = listing.thinkingLevelMaps
       const mapping = maps && Object.hasOwn(maps, id) ? maps[id] : undefined
       const thinkingLevelMap = args.preview ? mapping : standardThinkingMap(mapping)
+      if (undescribed && contextWindow !== undefined) delete base.limitsUserOverride
       const ceiling = base.limitsUserOverride ? base : undefined
+      const window = Math.min(
+        contextWindow ?? base.contextWindow ?? Infinity,
+        ceiling?.contextWindow ?? Infinity,
+      )
+      const output = maxTokens ?? base.maxTokens
       return revalidateDefaults(
         {
           ...structuredClone(base),
           ...(thinkingLevelMap && base.thinkingEfforts === undefined
             ? { reasoning: true, thinkingLevelMap }
             : {}),
-          ...(contextWindow === undefined
+          ...(contextWindow === undefined ? {} : { contextWindow: window }),
+          ...(output === undefined
             ? {}
-            : {
-                contextWindow: Math.min(contextWindow, ceiling?.contextWindow ?? Infinity),
-              }),
-          ...(maxTokens === undefined
-            ? {}
-            : {
-                maxTokens: Math.min(maxTokens, ceiling?.maxTokens ?? Infinity),
-              }),
+            : { maxTokens: Math.min(output, ceiling?.maxTokens ?? Infinity, window) }),
           ...(input === undefined ? {} : { input: [...input] }),
         },
         base.defaultSettings,

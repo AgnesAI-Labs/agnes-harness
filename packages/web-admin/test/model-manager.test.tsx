@@ -177,6 +177,39 @@ it('validates additions, blocks saving only while adding and reveals errors hidd
   expect(element('[role="alert"]').textContent).toContain('最大输出')
 })
 
+it.each([
+  [true, { contextWindow: 1_000_000, maxTokens: 128_000 }],
+  [false, { contextWindow: 128_000, maxTokens: 8_192 }],
+])(
+  'a new listing replaces fallback limits only (account declares models: %s)',
+  async (allowAdd, expected) => {
+    const fallback = { contextWindow: 128_000, maxTokens: 8_192 }
+    const typed = {
+      ...model('typed'),
+      contextWindow: 64_000,
+      maxTokens: 16_000,
+      limitsUserOverride: true as const,
+    }
+    const { props } = mount({
+      allowAdd,
+      models: [{ ...model('main'), ...fallback }, typed],
+      defaultId: 'main',
+      discover: async () => ({
+        verified: true,
+        models: ['main', 'typed'].map((id) => ({
+          ...model(id),
+          contextWindow: 1_000_000,
+          maxTokens: 128_000,
+        })),
+      }),
+    })
+    await fetchModels()
+    expect(props.models[0]).toMatchObject(fallback)
+    await click(button('更新列表'))
+    expect(props.models).toEqual([{ ...model('main'), ...expected }, typed])
+  },
+)
+
 it('ignores retired previews, handles failures and never selects or applies candidates implicitly', async () => {
   let complete: (result: ConfigTestResult) => void = () => {}
   const slow = new Promise<ConfigTestResult>((resolve) => {

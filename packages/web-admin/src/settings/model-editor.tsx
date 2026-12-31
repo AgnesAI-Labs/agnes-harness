@@ -97,8 +97,15 @@ export function ModelEditor({
               const value = e.currentTarget.value
               if (!/^\d*$/.test(value)) return
               const next = { ...model }
-              if (value) next[key] = Number(value)
-              else delete next[key]
+              if (value) {
+                next[key] = Number(value)
+                // Later endpoint reports then keep these limits.
+                next.limitsUserOverride = true
+              } else {
+                delete next[key]
+                if (next.contextWindow === undefined && next.maxTokens === undefined)
+                  delete next.limitsUserOverride
+              }
               onChange(next)
             }}
           />

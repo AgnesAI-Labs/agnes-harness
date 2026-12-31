@@ -70,8 +70,10 @@ describe('inline model editor', () => {
     type('Max output tokens', '8193')
     expect(modelEditorError(draft())).toBeTruthy()
     type('Max output tokens', '')
-    expect(draft()).toEqual({ id: 'New-ID', name: 'New-ID', contextWindow: 8192 })
+    expect(draft()).toEqual({ id: 'New-ID', name: 'New-ID', contextWindow: 8192, limitsUserOverride: true })
     expect(modelEditorError(draft())).toBeUndefined()
+    type('Context window', '')
+    expect(draft()).toEqual({ id: 'New-ID', name: 'New-ID' })
   })
 
   it('leaves inherited reasoning intact and preserves a hidden legacy budget across default changes', () => {

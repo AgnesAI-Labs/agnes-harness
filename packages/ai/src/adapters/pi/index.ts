@@ -537,11 +537,18 @@ export class PiAdapter extends WireAdapter {
         })
         const provisional: WireEvent[] = []
         let provisionalChars = 0
+        // An answer that started, with reasoning or text, and then went silent is the caller's to
+        // retry. The silence alone can outlast the first-content window that bounds the retries here.
+        // The SDK and the transport run idle timers of the same length, so any of them can end it.
+        let stalled = false
+        const noteStall = (event: { code: string }) => {
+          stalled = firstSeen && event.code === 'TIMEOUT' && !inner.signal.aborted
+        }
         const spentBeforeContent = () =>
-          !emitted && opts.retry !== false && this.maxRetries > 0 && attempt > 0
+          !emitted && !stalled && opts.retry !== false && this.maxRetries > 0 && attempt > 0
         const hasRetryBudget = () => opts.retry !== false && attempt < this.maxRetries
         const mayRetry = hasRetryBudget()
-        const canRetryFailure = () => !emitted && hasRetryBudget() && !inner.signal.aborted
+        const canRetryFailure = () => !emitted && !stalled && hasRetryBudget() && !inner.signal.aborted
         const observer = terminal?.streamObserver(
           opts.observeTerminal ?? {},
           attemptWatch.signal,
@@ -703,7 +710,10 @@ export class PiAdapter extends WireAdapter {
               const progress = contentProgress(w)
               if (progress !== 'none') contentSeen = true
               if (w.type === 'done') observed.status = 'completed'
-              if (w.type === 'error') observed.status = w.reason === 'aborted' ? 'cancelled' : 'failed'
+              if (w.type === 'error') {
+                observed.status = w.reason === 'aborted' ? 'cancelled' : 'failed'
+                noteStall(w)
+              }
               if (progress === 'visible') {
                 firstSeen = true
                 watchdog.content()
@@ -813,6 +823,7 @@ export class PiAdapter extends WireAdapter {
           const response = localError ? {} : withResponse(wire)
           if (event.retryable && (retryPolicies.get(wire)?.refused || permanentClientError(wire.status)))
             event.retryable = false
+          noteStall(event)
           const knownUnsent = fetch !== undefined && this.streamImpl === streamOverApi && !fetchEntered
           const safeInitializationRetry =
             !iterator &&
@@ -826,7 +837,7 @@ export class PiAdapter extends WireAdapter {
             if (!knownUnsent && observed.status === 'not-sent') observed.status = 'unknown'
             initializationError = { ...event, retryable: false, ...response }
           } else if (event.retryable && canRetryFailure()) {
-            if (attemptWatch.idleExpired || provisional.length) emptyFailures++
+            if (provisional.length) emptyFailures++
             if (emptyFailures >= 2) {
               yield { ...event, retryable: false, ...response }
               return

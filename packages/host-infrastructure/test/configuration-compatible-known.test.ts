@@ -38,14 +38,14 @@ describe('compatible account known models', () => {
     })
   })
 
-  it('unknown model replays reasoning and gets the large default capacity', () => {
+  it('unknown model replays reasoning and keeps the cautious default capacity', () => {
     const [saved] = policy.compatibleModels(entry, 'https://example.test/v1', [{ id: 'foo-1', name: 'Foo' }])
     const expected = {
       reasoning: false,
       input: ['text'],
       thinkingReplay: 'native',
-      contextWindow: 1_000_000,
-      maxTokens: 128_000,
+      contextWindow: 128_000,
+      maxTokens: 8_192,
     }
     expect(record(saved as ConfigModel)).toMatchObject(expected)
     expect(record({ id: 'foo-1', name: 'Foo' })).toMatchObject(expected)
@@ -59,6 +59,9 @@ describe('compatible account known models', () => {
   })
 
   it.each([
+    [2_048, 2_048],
+    [4_096, 4_096],
+    [8_192, 8_192],
     [32_768, 8_192],
     [999_999, 8_192],
     [1_000_000, 128_000],
@@ -75,9 +78,21 @@ describe('compatible account known models', () => {
   )
 
   it.each([
-    ['the saved fallback pair', { contextWindow: 1_000_000, maxTokens: 128_000 }, 8_192],
-    ['a saved output limit', { contextWindow: 1_000_000, maxTokens: 20_000 }, 20_000],
-  ])('a window reported later replaces %s', async (_label, limits, maxTokens) => {
+    ['the saved fallback pair', { contextWindow: 128_000, maxTokens: 8_192 }, 1_000_000, 128_000],
+    [
+      'the fallback pair that an editor echoed',
+      { contextWindow: 128_000, maxTokens: 8_192, limitsUserOverride: true as const },
+      1_000_000,
+      128_000,
+    ],
+    [
+      'only the window of a saved output limit',
+      { contextWindow: 128_000, maxTokens: 20_000 },
+      1_000_000,
+      20_000,
+    ],
+    ['an output limit above the window', { contextWindow: 128_000, maxTokens: 20_000 }, 4_096, 4_096],
+  ])('a window reported later replaces %s', async (_label, limits, window, maxTokens) => {
     const result = await policy.testCompatibleAccount(
       {
         entry,
@@ -85,16 +100,46 @@ describe('compatible account known models', () => {
         apiKey: 'k',
         saved: [{ id: 'foo-1', name: 'Foo', ...limits }],
       },
-      { list: async () => ({ ids: ['foo-1'], contextWindows: { 'foo-1': 131_072 } }) },
+      { list: async () => ({ ids: ['foo-1'], contextWindows: { 'foo-1': window } }) },
     )
-    expect(result.models[0]).toMatchObject({ contextWindow: 131_072, maxTokens })
+    expect(result.models[0]).toMatchObject({ contextWindow: window, maxTokens })
+    expect(result.models[0]).not.toHaveProperty('limitsUserOverride')
+  })
+
+  it('limits set by hand survive a larger report', async () => {
+    const limits = { contextWindow: 64_000, maxTokens: 16_000, limitsUserOverride: true as const }
+    const result = await policy.testCompatibleAccount(
+      {
+        entry,
+        baseUrl: 'https://example.test/v1',
+        apiKey: 'k',
+        saved: [{ id: 'foo-1', name: 'Foo', ...limits }],
+      },
+      {
+        list: async () => ({
+          ids: ['foo-1'],
+          contextWindows: { 'foo-1': 1_000_000 },
+          maxTokens: { 'foo-1': 256_000 },
+        }),
+      },
+    )
+    expect(result.models[0]).toMatchObject(limits)
+  })
+
+  it('marks the fallback pair as a choice only for a known model', () => {
+    const limits = { contextWindow: 128_000, maxTokens: 8_192 }
+    const saved = policy.compatibleModels(entry, 'https://example.test/v1', [
+      { id: 'foo-1', name: 'Foo', ...limits },
+      { id: 'deepseek-v4-pro', name: 'DeepSeek Pro', ...limits },
+    ])
+    expect(saved.map((model) => model.limitsUserOverride)).toEqual([undefined, true])
   })
 
   it('user values win', () => {
     const [saved] = policy.compatibleModels(entry, 'https://example.test/v1', [
       { id: 'deepseek-v4-pro', name: 'DeepSeek Pro', contextWindow: 200_000 },
     ])
-    expect(record(saved as ConfigModel)).toMatchObject({ contextWindow: 200_000, maxTokens: 256_000 })
+    expect(record(saved as ConfigModel)).toMatchObject({ contextWindow: 200_000, maxTokens: 200_000 })
   })
 
   it('record falls back to the table for a model without capacity', () => {
@@ -115,7 +160,7 @@ describe('compatible account known models', () => {
     )
     expect(result.models.map((m) => [m.id, m.contextWindow, m.maxTokens])).toEqual([
       ['deepseek-v4-flash', 1_000_000, 256_000],
-      ['foo-1', 1_000_000, 128_000],
+      ['foo-1', 128_000, 8_192],
     ])
   })
 })
