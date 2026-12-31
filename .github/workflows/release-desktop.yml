@@ -705,6 +705,24 @@ jobs:
             --repo "$QA_REPO" \
             --draft=false \
             --prerelease
+      - name: Notify Feishu group for QA release
+        if: needs.preflight.outputs.mode == 'qa'
+        continue-on-error: true
+        shell: bash
+        env:
+          AGH_QA_FEISHU_WEBHOOK_URL: ${{ secrets.AGH_QA_FEISHU_WEBHOOK_URL }}
+          AGH_QA_FEISHU_WEBHOOK_SECRET: ${{ secrets.AGH_QA_FEISHU_WEBHOOK_SECRET }}
+          QA_REPO: ${{ secrets.AGH_QA_RELEASE_REPO }}
+          QA_TAG: ${{ needs.preflight.outputs.qa_tag }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          COMMIT: ${{ needs.preflight.outputs.commit }}
+          SOURCE_REF: ${{ github.ref_name }}
+          MACOS_SIGNING_MODE: ${{ needs.preflight.outputs.macos_signing_mode }}
+          TRIGGER_ACTOR: ${{ github.actor }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node packages/desktop/scripts/notify-qa-feishu.mjs
       - name: Clean up manifest staging directory
         if: always()
         shell: bash

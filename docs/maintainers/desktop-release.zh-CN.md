@@ -19,6 +19,9 @@
 - 如需运行私有提测分发（`mode: qa`），需配置指向专用 **Private** GitHub 仓库的两个仓库 Secret：
 	- `AGH_QA_RELEASE_REPO`：私有 QA 仓库的 `<owner>/<repo>` 标识。先在默认分支提交至少一个初始提交（以便发布 Tag 正常挂载），使用仓库 Secret 保存以在公开日志中自动脱敏，并在该私有仓保持关闭 Immutable Releases，以便同提交重跑 `--clobber` 与自动清理任务替换或删除旧资产。
 	- `AGH_QA_RELEASE_TOKEN`：仅授权该单个私有仓库的 Fine-Grained PAT 或单仓 GitHub App Token，权限严格限定为 `Contents: Read and write` 与 `Metadata: Read-only`。QA 人员只需该私有仓库的 `Read` 权限即可下载提测包。
+- 如需在私有 QA Release 发布完成后发送可选的飞书/Lark 通知（`mode: qa`），可配置以下仓库 Secret：
+	- `AGH_QA_FEISHU_WEBHOOK_URL`（可选）：飞书/Lark 自定义群机器人 Webhook 地址，用于在私有 QA Release 发布完成后自动发送成功卡片；未配置时自动跳过且不影响工作流结果。
+	- `AGH_QA_FEISHU_WEBHOOK_SECRET`（可选）：飞书/Lark 自定义机器人签名校验密钥；配置 `AGH_QA_FEISHU_WEBHOOK_URL` 时建议开启签名校验并配置此密钥。
 - 如需在 macOS 上打包签名载体或做加密备份，先通过 Homebrew 安装 OpenSSL 3（`brew install openssl@3`）；macOS 自带的 `/usr/bin/openssl` 为 LibreSSL，不支持 Ed25519 生成与 `-pbkdf2`。
 - 如需在本地构建或运行端到端测试，先在仓库根目录执行 `mise trust` 和 `mise install`，确保 Node 与 `.node-version` 一致、pnpm 与 `package.json` 一致。
 - 如需在 Windows 本地生成 `.exe` 安装程序，需安装 Inno Setup 6（`ISCC.exe`）或配置 `ISCC_PATH`。
