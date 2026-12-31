@@ -192,7 +192,10 @@ describe('tool calls', () => {
           },
           { type: 'done', reason: 'toolUse' },
         ],
-        [{ type: 'text_delta', delta: 'refused' }],
+        [
+          { type: 'text_delta', delta: 'refused' },
+          { type: 'done', reason: 'stop' },
+        ],
       ],
     })
     try {

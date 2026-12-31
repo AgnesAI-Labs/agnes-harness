@@ -151,6 +151,11 @@ export function watchResponse(
   })
 }
 
+/** Whether the network ended an attempt, rather than a deadline or the caller. */
+export function connectionDropped(error: unknown, signal: AbortSignal, recorded: boolean): boolean {
+  return !signal.aborted && (recorded || networkFailure(error, 'stream') !== undefined)
+}
+
 /**
  * Counts the requests of one call that ended with output that was never forwarded, such as reasoning
  * still being held back, and says when there were too many. That output is discarded and may be billed

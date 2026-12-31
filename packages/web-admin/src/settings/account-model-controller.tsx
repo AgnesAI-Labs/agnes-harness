@@ -139,6 +139,7 @@ export function createAccountModels(ctx: {
         models={selection}
         removed={removed}
         retained={ctx.explicitRemovals() ? retained : undefined}
+        saved={new Map([...original].filter(([id]) => savedIds?.has(id)))}
         defaultId={ui.models.value}
         allowAdd={ctx.compatible()}
         disabled={disabled}

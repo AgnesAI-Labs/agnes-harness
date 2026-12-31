@@ -1181,7 +1181,8 @@ describe('timeouts and cancellation', () => {
     expect(attempts).toBe(4)
   })
 
-  it('asks twice when a response keeps going silent under held-back reasoning', async () => {
+  // The caller retries it, and asks for smaller steps because the answer had started.
+  it('hands a response that goes silent under held-back reasoning to the caller', async () => {
     let attempts = 0
     const a = adapter({
       manualRoutes: [{ ...route, networkTimeouts: { streamIdleMs: 20 } }],
@@ -1196,9 +1197,10 @@ describe('timeouts and cancellation', () => {
     })
     a.bindCredential('gw', 'k')
     expect(await drain(a, { timeoutMs: slow })).toMatchObject([
-      { type: 'error', code: 'TIMEOUT', message: 'stream idle timeout', retryable: false },
+      { type: 'thinking_delta', delta: 'unfinished' },
+      { type: 'error', code: 'TIMEOUT', message: 'stream idle timeout', retryable: true },
     ])
-    expect(attempts).toBe(2)
+    expect(attempts).toBe(1)
   })
 
   // A restarting gateway cuts the open responses and then refuses the next ones for a moment.
