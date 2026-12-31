@@ -3,6 +3,7 @@ import { tr } from '@agnes/web-foundation/locale-bridge'
 import { Button, ConfirmDialog, Icon, SearchBar, SettingsCheckbox } from '@agnes/web-ui'
 import { useState } from 'react'
 import { catalogueErrorText } from './account-compatible.js'
+import { refreshLimits } from './model-limits.js'
 import { ModelRemovalDialog } from './model-removal-dialog.js'
 
 export function modelText(zh: string, en: string) {
@@ -33,7 +34,11 @@ type DiscoveryProps = {
   models: readonly ConfigModel[]
   removed: ReadonlyMap<string, ConfigModel>
   retained: ReadonlyMap<string, ConfigModel> | undefined
+  /** The rows as last saved. */
+  saved: ReadonlyMap<string, ConfigModel>
   defaultId: string
+  /** The account declares its own models, so their limits come from this list. */
+  declares: boolean
   disabled: boolean
   discover: () => Promise<ConfigTestResult>
   onApply: (next: ConfigModel[], removed: Map<string, ConfigModel>) => void
@@ -43,7 +48,9 @@ export function ModelDiscovery({
   models,
   removed,
   retained,
+  saved,
   defaultId,
+  declares,
   disabled,
   discover,
   onApply,
@@ -119,11 +126,17 @@ export function ModelDiscovery({
     }
     setConfirming(false)
     setPreview(undefined)
-    if (!changes.size) return
+    const listed = new Map(
+      declares && result?.verified ? result.models.map((model) => [model.id, model]) : [],
+    )
+    const kept = models
+      .filter((model) => !removing(model))
+      .map((model) => refreshLimits(model, saved.get(model.id), listed.get(model.id)))
+    if (!changes.size && kept.every((model, index) => model === models[index])) return
     const cache = new Map(removed)
     for (const model of removals) cache.set(model.id, model)
     for (const [id, checked] of changes) if (checked) cache.delete(id)
-    onApply([...models.filter((model) => !removing(model)), ...added], cache)
+    onApply([...kept, ...added], cache)
   }
 
   function renderChoice(model: ConfigModel) {
