@@ -125,10 +125,10 @@ export type { PiStream } from './wire.js'
 
 const DEFAULT_MAX_RETRIES = 5
 /**
- * Silence allowed inside an answer. Some compatible endpoints send a tool call only when it is
- * complete, and writing one large file can take well over a minute.
+ * Silence allowed inside an answer. Some endpoints, the Agnes gateway among them, send a tool call
+ * only when it is complete, and writing one large file can take more than five minutes.
  */
-const DEFAULT_STREAM_IDLE_MS = 300_000
+const DEFAULT_STREAM_IDLE_MS = 600_000
 
 /**
  * Speaks to anything the wire library speaks to, over routes this package was told about rather
@@ -341,11 +341,10 @@ export class PiAdapter extends WireAdapter {
     // metadata of the attempt that replaced it.
     const isOpenAIStream = decl.api === 'openai-completions' || decl.api === 'openai-responses'
     const buffered = buffersToolCalls(decl.baseUrl, this.providerId)
-    const BUFFERED_STREAM_IDLE_MS = 600_000
     const firstContentMs = Math.min(opts.timeoutMs.total, networkTimeouts?.requestMs ?? 300_000)
     const firstTokenMs = buffered ? undefined : opts.timeoutMs.firstToken
     const idleMs = buffered
-      ? Math.max(BUFFERED_STREAM_IDLE_MS, networkTimeouts?.requestMs ?? 0)
+      ? Math.max(DEFAULT_STREAM_IDLE_MS, networkTimeouts?.requestMs ?? 0)
       : (networkTimeouts?.streamIdleMs ?? DEFAULT_STREAM_IDLE_MS)
     const network = createDeploymentFetch({
       ...networkTimeouts,

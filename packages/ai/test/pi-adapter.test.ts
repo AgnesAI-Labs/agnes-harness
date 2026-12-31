@@ -1949,15 +1949,15 @@ describe('request deadlines', () => {
 
   // A compatible endpoint may hold a large tool call back until it is complete, so the default
   // allows minutes of silence inside an answer.
-  it('non-buffered route: 300 s of silence after content is TIMEOUT', async () => {
+  it('non-buffered route: 600 s of silence after content is TIMEOUT', async () => {
     const adapter = bound({
       manualRoutes: [route],
       streamImpl: timed([
         [0, text('a')],
-        [290_000, text('b')],
+        [590_000, text('b')],
       ]),
     })
-    const events = await play(adapter, { openAt: 589_999, overBy: 590_000 })
+    const events = await play(adapter, { openAt: 1_189_999, overBy: 1_190_000 })
     expect(events).toEqual([
       { type: 'text_delta', delta: 'a' },
       { type: 'text_delta', delta: 'b' },
