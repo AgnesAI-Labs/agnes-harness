@@ -22,10 +22,6 @@ export function sessionIsolationOf(
   }
 }
 
-/**
- * The note beside the permission picker. A session whose runtime is known is described by its own
- * enforcement; on Windows an unknown or unconfined one keeps the cautious platform note.
- */
 export function isolationNoteKey(input: {
   connected: boolean
   os: string | undefined
@@ -33,12 +29,9 @@ export function isolationNoteKey(input: {
   currentId: string | undefined
   isolation?: SessionIsolation | undefined
 }): string | undefined {
-  if (!input.connected) return undefined
+  if (!input.connected || input.os !== 'win32') return undefined
   const own =
     !input.draftingNew && input.isolation?.sessionId === input.currentId ? input.isolation : undefined
-  if (input.os === 'win32') {
-    if (own?.boundary) return 'session.runtime.windowsAclIsolation'
-    return own && !own.disabled ? undefined : 'session.runtime.platformNoCommandIsolation'
-  }
-  return own?.disabled ? 'session.runtime.noOsIsolation' : undefined
+  if (own?.boundary) return 'session.runtime.windowsAclIsolation'
+  return own && !own.disabled ? undefined : 'session.runtime.platformNoCommandIsolation'
 }
