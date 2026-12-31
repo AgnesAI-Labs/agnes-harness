@@ -43,10 +43,12 @@ import {
   ABORTED,
   abortableSleep,
   abortPromise,
+  finishGraceLimit,
   observeAttempt,
   observeRetry,
   StreamAttempt,
   StreamWatchdog,
+  streamIdleLimit,
 } from './stream-watchdog.js'
 import { measuredWireTokens, PiTerminalEvidence, translateEvent, withResponse } from './translate.js'
 import { compatiblePayload, geminiToolSignatures, type PiStream, streamOverApi } from './wire.js'
@@ -124,13 +126,6 @@ export { requireAbsoluteHttpUrl } from './route-url.js'
 export type { PiStream } from './wire.js'
 
 const DEFAULT_MAX_RETRIES = 5
-/**
- * Silence allowed inside an answer. Some endpoints, the Agnes gateway among them, send a tool call
- * only when it is complete, and writing one large file can take more than five minutes.
- */
-const DEFAULT_STREAM_IDLE_MS = 600_000
-/** Wait after the finish frame for trailing usage. Nothing else is held back by then. */
-const MAX_FINISH_GRACE_MS = 60_000
 
 /**
  * Speaks to anything the wire library speaks to, over routes this package was told about rather
@@ -345,9 +340,7 @@ export class PiAdapter extends WireAdapter {
     const buffered = buffersToolCalls(decl.baseUrl, this.providerId)
     const firstContentMs = Math.min(opts.timeoutMs.total, networkTimeouts?.requestMs ?? 300_000)
     const firstTokenMs = buffered ? undefined : opts.timeoutMs.firstToken
-    const idleMs = buffered
-      ? Math.max(DEFAULT_STREAM_IDLE_MS, networkTimeouts?.requestMs ?? 0)
-      : (networkTimeouts?.streamIdleMs ?? DEFAULT_STREAM_IDLE_MS)
+    const idleMs = streamIdleLimit(buffered, networkTimeouts)
     const network = createDeploymentFetch({
       ...networkTimeouts,
       streamIdleMs: idleMs,
@@ -403,7 +396,7 @@ export class PiAdapter extends WireAdapter {
         }
       },
       network.fetch,
-      isOpenAIStream ? Math.min(idleMs, MAX_FINISH_GRACE_MS) : undefined,
+      isOpenAIStream ? finishGraceLimit(idleMs) : undefined,
       captureMinimum,
       { api: decl.api, route, req, localLimit, prefix, drained, signal: inner.signal },
       frames,
