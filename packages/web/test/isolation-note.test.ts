@@ -29,12 +29,14 @@ describe('the composer isolation note', () => {
     expect(note('win32', acl, true)).toBe('session.runtime.platformNoCommandIsolation')
   })
 
-  it('leaves other platforms as they were', () => {
+  it('omits the composer note on non-Windows platforms', () => {
     const open = sessionIsolationOf('s', {
       provider: 'local',
       enforcement: { level: 'partial', scope: ['file'] },
     })
-    expect(note('darwin', open)).toBe('session.runtime.noOsIsolation')
+    expect(open).toEqual({ sessionId: 's', disabled: true })
+    expect(note('darwin', open)).toBeUndefined()
+    expect(note('linux', open)).toBeUndefined()
     const full = sessionIsolationOf('s', {
       provider: 'local',
       enforcement: { level: 'full', scope: ['file', 'network', 'process'] },

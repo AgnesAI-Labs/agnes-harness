@@ -1203,9 +1203,18 @@ describe('web permission synchronization', () => {
       await vi.waitFor(() => expect(summary()).toContain(before ? '可修改工作区' : '完全访问'))
       const isolation = () =>
         document.querySelector('#composer-permission [data-isolation-note]')?.textContent
-      await vi.waitFor(() => expect(isolation()).toBe(before ? undefined : '系统沙箱未启用'))
+      await vi.waitFor(() => {
+        if (before) expect(summary()).not.toContain('系统沙箱未启用')
+        else expect(summary()).toContain('系统沙箱未启用')
+      })
+      expect(isolation()).toBeUndefined()
       publish(before, 'x/core/permission-projection-invalidated', { to: !before })
-      await vi.waitFor(() => expect(isolation()).toBe(before ? '系统沙箱未启用' : undefined))
+      await vi.waitFor(() => expect(label()).toBe(before ? '完全访问' : '可修改工作区'))
+      await vi.waitFor(() => {
+        if (before) expect(summary()).toContain('系统沙箱未启用')
+        else expect(summary()).not.toContain('系统沙箱未启用')
+      })
+      expect(isolation()).toBeUndefined()
       expect(runtime).toHaveBeenLastCalledWith('old')
       expect(old.setYolo).not.toHaveBeenCalled()
     },
