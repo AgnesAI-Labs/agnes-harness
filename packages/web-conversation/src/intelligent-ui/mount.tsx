@@ -11,7 +11,7 @@ import {
 } from '@agnes/web-client'
 import { createDocumentLocaleSource, INTELLIGENT_UI_NAMESPACE, intelligentUiCatalog } from '@agnes/web-ui'
 import type { ReactNode } from 'react'
-import { IntelligentUiClient } from './client.js'
+import { IntelligentUiClient, type UiUnsentDrafts } from './client.js'
 import { answeredQuestions, foldedUserActions, renderedSurfaceIds } from './conversation.js'
 import type { CustomUiModuleSource } from './custom-host.js'
 import { attachNavigationCards } from './navigation-cards.js'
@@ -98,6 +98,7 @@ export function mountIntelligentUi(options: {
         options.approval(receipt)
     },
   }
+  const unsentDrafts: UiUnsentDrafts = new Map()
   const switchSession = () => {
     const id = options.session.sessionId
     const admitted = options.session.readiness.getSnapshot().status === 'ready'
@@ -120,6 +121,8 @@ export function mountIntelligentUi(options: {
         sdkSession.id,
         intelligentUiServer(options.client, sdkSession),
         storage,
+        undefined,
+        unsentDrafts,
       )
       current = client
       let loaded = false

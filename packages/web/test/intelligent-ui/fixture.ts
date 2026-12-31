@@ -148,3 +148,65 @@ export const uiReceipt = (
     : {}),
   ...extra,
 })
+
+/** The record ask_user_question leaves behind (packages/base/extensions/interaction/src/question.ts). */
+export const questionRecord = (status: UiSurfaceRecord['status'] = 'open'): UiSurfaceRecord => ({
+  owner: 'agnes/intelligent-ui',
+  lane: 'main',
+  taskId: 'question',
+  createdSeq: 2,
+  updatedSeq: 2,
+  status,
+  surface: {
+    id: 'card-q',
+    revision: 1,
+    title: 'Questions',
+    titleKey: 'ui.question.title',
+    placement: { inline: true, workbench: false, preferred: 'inline' },
+    components: [
+      {
+        id: 'answers',
+        kind: 'form',
+        dataKey: 'draft',
+        actionIds: ['submit'],
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['format', 'topics'],
+          properties: {
+            format: {
+              title: 'Which format do you want?',
+              type: 'string',
+              minLength: 1,
+              enum: ['HTML slides', 'PPTX'],
+              'x-ui-choices': ['HTML slides', 'PPTX'],
+            },
+            topics: {
+              title: 'What should it cover?',
+              type: 'array',
+              minItems: 1,
+              items: { type: 'string', minLength: 1, enum: ['Food', 'Transport'] },
+              'x-ui-choices': ['Food', 'Transport'],
+            },
+          },
+        },
+      },
+    ],
+    data: { draft: {}, question: { kind: 'ask_user_question', deadline: 0, labels: { format: 'Format' } } },
+    actions: [
+      {
+        id: 'submit',
+        label: 'Submit',
+        tool: 'ui_submit',
+        style: 'primary',
+        argsTemplate: { surfaceId: { literal: 'card-q' }, answers: { from: 'input', key: 'answers' } },
+        paramsSchema: {
+          type: 'object',
+          required: ['surfaceId', 'answers'],
+          additionalProperties: false,
+          properties: { surfaceId: { const: 'card-q' }, answers: { type: 'object' } },
+        },
+      },
+    ],
+  },
+})

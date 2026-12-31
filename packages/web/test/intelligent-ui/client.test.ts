@@ -7,12 +7,15 @@ import type {
   UiSurfaceRecord,
 } from '@agnes/protocol/gen/intelligent-ui'
 import { describe, expect, it } from 'vitest'
-import { IntelligentUiClient } from '../../../web-conversation/src/intelligent-ui/client.js'
+import {
+  IntelligentUiClient,
+  type UiUnsentDrafts,
+} from '../../../web-conversation/src/intelligent-ui/client.js'
 import type {
   IntelligentUiServer,
   UiCommandStorage,
 } from '../../../web-conversation/src/intelligent-ui/types.js'
-import { financeRecord, uiPage, uiReceipt } from './fixture.js'
+import { financeRecord, questionRecord, uiPage, uiReceipt } from './fixture.js'
 
 function sourceAt(sources: object | undefined, key: string): UiSourceStatus | undefined {
   if (sources === undefined || !Object.hasOwn(sources, key)) return undefined
@@ -99,6 +102,53 @@ describe('Intelligent UI session projection and commands', () => {
     expect(client.receipts(id)[0]?.status).toBe('received')
     expect(client.locked(id)).toBe(true)
     client.dispose()
+  })
+
+  it('keeps an unsent question answer for the next visit, not for a closed or revised question', async () => {
+    const server = new FakeServer(),
+      unsent: UiUnsentDrafts = new Map(),
+      id = 'card-q'
+    server.page = uiPage(questionRecord())
+    const visit = async () => {
+      const client = new IntelligentUiClient('session-finance', server, undefined, undefined, unsent)
+      await client.start()
+      return client
+    }
+    const looked = await visit()
+    looked.draft(id)
+    looked.dispose()
+    expect(unsent.size).toBe(0)
+    const first = await visit()
+    first.setInput(id, 'answers', { format: 'PPTX' })
+    first.dispose()
+    const back = await visit()
+    expect(back.draft(id).input.answers).toEqual({ format: 'PPTX' })
+    expect(back.locked(id)).toBe(false)
+    back.dispose()
+    const revised = questionRecord()
+    revised.surface.revision = 2
+    server.page = uiPage(revised)
+    const later = await visit()
+    expect(later.hasRevisionChange(id)).toBe(true)
+    expect(later.draft(id).input.answers).not.toEqual({ format: 'PPTX' })
+    await later.review(id)
+    later.setInput(id, 'answers', { format: 'HTML slides' })
+    server.page = { ...uiPage(), surfaces: [] }
+    await later.refresh()
+    later.dispose()
+    expect(unsent.size).toBe(0)
+    expect(server.submitted).toEqual([])
+  })
+
+  it('reads a form over live data again instead of keeping its old draft', async () => {
+    const server = new FakeServer(),
+      unsent: UiUnsentDrafts = new Map(),
+      client = new IntelligentUiClient('session-finance', server, undefined, undefined, unsent)
+    await client.start()
+    client.setInput('finance-review', 'adjustment', { reason: 'Half a reason' })
+    client.setSelection('finance-review', 'differences', ['txn-1'])
+    client.dispose()
+    expect(unsent.size).toBe(0)
   })
 
   it('recovers an interrupted command after reload and resends the immutable identity', async () => {
