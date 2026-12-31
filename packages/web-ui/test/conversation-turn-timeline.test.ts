@@ -16,7 +16,12 @@ import {
 } from '../src/conversation/messages/tool-step.js'
 import { webSources } from '../src/conversation/messages/web-sources.js'
 import { webUiLocaleCatalog } from '../src/locales/index.js'
-import { approvalSummary, baseToolTitle, childListOutput } from '../src/tool-presentation.js'
+import {
+  approvalSummary,
+  baseToolTitle,
+  childListOutput,
+  skillHelperOutput,
+} from '../src/tool-presentation.js'
 
 const translate =
   (locale: 'zh-CN' | 'en'): ConversationMessagesProps['t'] =>
@@ -932,6 +937,22 @@ it.each(['en', 'zh-CN'] as const)('uses one localized title for every declared b
         translateTool,
       ),
     ).toBe(`${expected} — ${reason}`)
+})
+
+it.each([
+  ['en', '{"state":"failed","code":"SKILL_PATH_DENIED","message":"Not allowed.","nextAction":"Stop."}'],
+  ['zh-CN', '{"state":"failed","code":"SKILL_PATH_DENIED","message":"不允许。","nextAction":"停止。"}'],
+] as const)('shows a Skill helper refusal once, in the reader’s language (%s)', (locale, shown) => {
+  const refusal = JSON.stringify({
+    state: 'failed',
+    code: 'SKILL_PATH_DENIED',
+    message: '不允许。',
+    nextAction: '停止。',
+    localized: { en: { message: 'Not allowed.', nextAction: 'Stop.' } },
+  })
+  expect(skillHelperOutput(refusal, translate(locale))).toBe(shown)
+  for (const other of ['{"state":"prepared"}', 'null', refusal.slice(0, 60)])
+    expect(skillHelperOutput(other, translate(locale))).toBe(other)
 })
 
 it.each(['en', 'zh-CN'] as const)(

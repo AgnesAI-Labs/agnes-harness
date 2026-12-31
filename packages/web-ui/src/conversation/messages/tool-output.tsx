@@ -1,6 +1,6 @@
 import type { RefObject } from 'react'
 import type { Translate } from '../../locales/index.js'
-import { childListOutput } from '../../tool-presentation.js'
+import { childListOutput, skillHelperOutput } from '../../tool-presentation.js'
 import { Disclosure } from '../../ui/disclosure.js'
 import { Tag } from '../../ui/tag.js'
 import type { ToolNode } from './context.js'
@@ -73,7 +73,11 @@ export function ToolOutput({
         <section>
           <p>{section}</p>
           <pre data-testid="tool-output-text">
-            {node.name === 'subagent_list' ? childListOutput(output, t) : output}
+            {node.name === 'subagent_list'
+              ? childListOutput(output, t)
+              : node.name.startsWith('skill_helper_')
+                ? skillHelperOutput(output, t)
+                : output}
           </pre>
         </section>
       ) : null}

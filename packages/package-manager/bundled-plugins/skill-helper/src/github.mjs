@@ -9,8 +9,17 @@ import {
   publicZip,
   segment,
 } from './content.mjs'
+import { bilingual } from './english.mjs'
 import { archive } from './zip.mjs'
 
+const selection = (found) =>
+  found
+    ? bilingual('message', '请选择一个 Skill 子目录，再导入。', 'Choose one Skill subfolder, then import it.')
+    : bilingual(
+        'message',
+        '没有找到 SKILL.md，请提供具体目录。',
+        'No SKILL.md was found. Give the exact folder.',
+      )
 const encodePath = (path) => path.split('/').map(encodeURIComponent).join('/')
 export function githubLocation(source, ref, subdirectory) {
   const url = httpsURL(source)
@@ -82,9 +91,7 @@ async function githubApi(ctx, input, location) {
         ref: commit,
         subdirectory: [location.path, p].filter(Boolean).join('/'),
       })),
-      message: candidates.length
-        ? '请选择一个 Skill 子目录，再导入。'
-        : '没有找到 SKILL.md，请提供具体目录。',
+      ...selection(candidates.length),
     }
   }
   const result = []
@@ -143,9 +150,7 @@ async function githubArchive(ctx, input, location) {
       state: 'selection_required',
       commit,
       candidates,
-      message: candidates.length
-        ? '请选择一个 Skill 子目录，再导入。'
-        : '没有找到 SKILL.md，请提供具体目录。',
+      ...selection(candidates.length),
     }
   }
   const result = archive(bytes, {

@@ -9,7 +9,7 @@ export const BUNDLED_HELPERS = Object.freeze([
   {
     name: 'skill-helper',
     id: '@agnes/skill-helper',
-    version: '0.3.2',
+    version: '0.3.3',
     license: 'MIT',
     ref: BUNDLED_SKILL_HELPER_REF,
   },

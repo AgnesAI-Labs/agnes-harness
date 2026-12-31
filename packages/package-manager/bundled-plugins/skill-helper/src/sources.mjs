@@ -1,4 +1,5 @@
 import { checkedFiles, fail, httpsURL, LIMITS, localPath, publicText } from './content.mjs'
+import { bilingual } from './english.mjs'
 import { github } from './github.mjs'
 import { archive } from './zip.mjs'
 
@@ -14,7 +15,11 @@ export const sourceAdapters = Object.freeze({
       return {
         name: input.name,
         files: checkedFiles([{ path: 'SKILL.md', content: text }]),
-        message: '单文件导入不包含文中链接的附属文件。',
+        ...bilingual(
+          'message',
+          '单文件导入不包含文中链接的附属文件。',
+          'Importing a single file leaves out the files it links to.',
+        ),
       }
     }
     let manifest

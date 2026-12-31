@@ -1,5 +1,6 @@
 import { inflateRawSync } from 'node:zlib'
 import { checkedFiles, fail, filePath, LIMITS, segment } from './content.mjs'
+import { bilingual } from './english.mjs'
 
 export function crc32(bytes) {
   let crc = 0xffffffff
@@ -106,7 +107,16 @@ function readArchive(data, name, selected, candidatesOnly) {
   if (selected === undefined) {
     if (candidates.includes('')) selected = ''
     else if (candidates.length === 1) selected = candidates[0]
-    else return { state: 'selection_required', candidates, message: '请选择压缩包中的 Skill 子目录。' }
+    else
+      return {
+        state: 'selection_required',
+        candidates,
+        ...bilingual(
+          'message',
+          '请选择压缩包中的 Skill 子目录。',
+          'Choose one Skill subfolder of the archive.',
+        ),
+      }
   }
   if (!candidates.includes(selected)) throw fail('SKILL_DOCUMENT_REQUIRED')
   const prefix = selected ? `${selected}/` : ''

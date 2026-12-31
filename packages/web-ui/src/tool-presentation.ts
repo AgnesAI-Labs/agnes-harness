@@ -59,6 +59,22 @@ export function approvalSummary(node: Extract<UINode, { kind: 'approval' }>, t: 
   return localizeToolSummary(node.summary, t, name)
 }
 
+/**
+ * A Skill helper receipt has its sentences in Chinese, with the English ones under `localized`.
+ * Show each sentence once, in the reader's language; anything else stays as the tool returned it.
+ */
+export function skillHelperOutput(output: string, t: Translate): string {
+  let receipt: { localized?: Record<string, object> } | null
+  try {
+    receipt = JSON.parse(output)
+  } catch {
+    return output
+  }
+  if (!receipt?.localized) return output
+  const { localized, ...shown } = receipt
+  return JSON.stringify({ ...shown, ...localized[t('tool.receipt.locale')] })
+}
+
 /** Localize only the base list receipt grammar; role descriptions and unknown output stay literal. */
 export function childListOutput(output: string, t: Translate): string {
   const [listing = '', ...roles] = output.split('\nAvailable application roles:\n')

@@ -13,6 +13,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { SessionBindingOwner } from '../src/app/session-owner.js'
 import { createSubmissionController } from '../src/app/submission-controller.js'
 import { Submission, SubmissionOwner } from '../src/app/submission-owner.js'
+import { appErrorMessage } from '../src/app-notices.js'
 import {
   type ComposerDraft,
   type ComposerDraftReferences,
@@ -81,6 +82,81 @@ describe('composer submission validation', () => {
       expect(draft).toBe('keep this draft')
       expect(attachments).toHaveLength(USER_MESSAGE_ATTACHMENT_LIMITS.maxCount + 1)
       expect(refusal).toBe(message)
+    },
+  )
+
+  // 40 × 40, valid for a message; each model below refuses it for another reason.
+  const picture =
+    'iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAAAAACpleexAAAAFUlEQVR42mNgGAWjYBSMglEwCmgHAAZoAAFIOgNnAAAAAElFTkSuQmCC'
+  const model = (images: object, input = ['text', 'image']) => ({
+    route: 'fixture',
+    id: 'vision',
+    input,
+    inputLimits: { images },
+  })
+  it.each([
+    [
+      'dimensions',
+      model({ resize: { maxWidth: 20, maxHeight: 20 } }),
+      'The processed image exceeds this model’s size or dimension limits. Use a smaller image.',
+      '处理后的图片仍超过当前模型的大小或尺寸限制，请使用更小的图片。',
+    ],
+    [
+      'encoded size',
+      model({ resize: { maxBytes: 40 } }),
+      'The processed image exceeds this model’s size or dimension limits. Use a smaller image.',
+      '处理后的图片仍超过当前模型的大小或尺寸限制，请使用更小的图片。',
+    ],
+    [
+      'count',
+      model({ maxPerMessage: 1 }),
+      'A message can hold at most 1 images.',
+      '一条消息最多添加 1 张图片。',
+    ],
+    [
+      'no image input',
+      model({}, ['text']),
+      'The selected model does not accept images. Switch to a model with image input, or remove the images',
+      '当前模型不支持图片输入，请切换到支持图片的模型，或移除图片',
+    ],
+  ] as const)(
+    'refuses images over the model limits in the interface language: %s',
+    (_name, record, en, zh) => {
+      for (const [t, message] of [
+        [zhT, zh],
+        [enT, en],
+      ] as const) {
+        const block: ContentBlock = { type: 'image', mimeType: 'image/png', data: picture }
+        const prompt = vi.fn()
+        const setDraft = vi.fn()
+        const showError = vi.fn()
+        const context = {
+          current: { id: 'fixture-session', prompt },
+          composerRuntime: {
+            getDraft: () => 'keep this draft',
+            setDraft,
+            getAttachmentBlocks: () => [block, block],
+            hasPendingImages: () => false,
+          },
+          references: { getSnapshot: () => [] },
+          configured: true,
+          connected: true,
+          submissions: new SubmissionOwner(new SessionBindingOwner()),
+          stopping: false,
+          sessionPending: false,
+          sessionYoloEnabled: false,
+          selectedModelAvailable: () => true,
+          knownSessionModel: { route: 'fixture', id: 'vision' },
+          runtimeModels: [record],
+          t,
+          showError,
+        } as unknown as Parameters<typeof createSubmissionController>[0]
+        createSubmissionController(context, mockDrafts).submitComposer()
+        expect(prompt).not.toHaveBeenCalled()
+        expect(setDraft).not.toHaveBeenCalled()
+        expect(showError).toHaveBeenCalledTimes(1)
+        expect(appErrorMessage(showError.mock.calls[0]?.[0], t, 'en')).toBe(message)
+      }
     },
   )
 })

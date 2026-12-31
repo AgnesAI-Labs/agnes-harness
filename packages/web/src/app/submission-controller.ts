@@ -462,10 +462,14 @@ export function createSubmissionController(
       (b) => b.type === 'image' || (storedAttachment(b) && b.attachment.image),
     ).length
     const policy = userImagePolicy(selectedRecord)
-    const imageError =
-      count && (!policy.supported || count > policy.maxCount)
-        ? 'These images exceed the selected model capabilities.'
-        : modelImageInputError(selectedRecord, [{ content: images }])
+    const imageError = !count
+      ? undefined
+      : !policy.supported
+        ? context.t('composer.hint.imageUnsupported')
+        : count > policy.maxCount
+          ? context.t('composer.image.tooMany', { count: policy.maxCount })
+          : modelImageInputError(selectedRecord, [{ content: images }]) &&
+            context.t('composer.image.modelLimit')
     if (imageError) {
       context.showError(new Error(imageError))
       return
