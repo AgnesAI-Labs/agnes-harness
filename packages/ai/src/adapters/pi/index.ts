@@ -124,6 +124,11 @@ export { requireAbsoluteHttpUrl } from './route-url.js'
 export type { PiStream } from './wire.js'
 
 const DEFAULT_MAX_RETRIES = 5
+/**
+ * Silence allowed inside an answer. Some compatible endpoints send a tool call only when it is
+ * complete, and writing one large file can take well over a minute.
+ */
+const DEFAULT_STREAM_IDLE_MS = 300_000
 
 /**
  * Speaks to anything the wire library speaks to, over routes this package was told about rather
@@ -341,7 +346,7 @@ export class PiAdapter extends WireAdapter {
     const firstTokenMs = buffered ? undefined : opts.timeoutMs.firstToken
     const idleMs = buffered
       ? Math.max(BUFFERED_STREAM_IDLE_MS, networkTimeouts?.requestMs ?? 0)
-      : (networkTimeouts?.streamIdleMs ?? 60_000)
+      : (networkTimeouts?.streamIdleMs ?? DEFAULT_STREAM_IDLE_MS)
     const network = createDeploymentFetch({
       ...networkTimeouts,
       streamIdleMs: idleMs,

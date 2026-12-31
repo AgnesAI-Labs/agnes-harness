@@ -29,7 +29,7 @@ import { estimateBilling, estimateCredits } from './usage.js'
 
 // A caller that says nothing still gets a bounded wait: an unbounded first-token wait is how a
 // hung route turns into a hung turn.
-const DEFAULT_TIMEOUT = { firstToken: 120_000, total: 600_000 }
+const DEFAULT_TIMEOUT = { firstToken: 300_000, total: 600_000 }
 
 function catalogPricing(model: { cost: CatalogPricing['rates'] }, creditsPerUsd: number): CatalogPricing {
   return Object.freeze({

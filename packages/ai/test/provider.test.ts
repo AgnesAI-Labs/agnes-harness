@@ -651,7 +651,7 @@ describe('createProvider', () => {
     await collect(provider.infer(body(), run()))
     await collect(provider.infer(body({ timeoutMs: { firstToken: 5000, total: 9000 } }), run()))
     expect(seen).toEqual([
-      { firstToken: 120_000, total: 600_000 },
+      { firstToken: 300_000, total: 600_000 },
       { firstToken: 5000, total: 9000 },
     ])
   })

@@ -1821,7 +1821,7 @@ describe('replayed history as pi sees it', () => {
 // keeps arriving is healthy however long it takes, and one that stops is cut.
 describe('request deadlines', () => {
   // What a main-turn request gets: it sets no timeoutMs, so the provider default applies.
-  const mainTurn = { firstToken: 120_000, total: 600_000 }
+  const mainTurn = { firstToken: 300_000, total: 600_000 }
   const agnes = { ...route, baseUrl: 'https://apihub.agnes-ai.com/v1' }
   const text = (delta: string): AssistantMessageEvent => ({
     type: 'text_delta',
@@ -1947,11 +1947,22 @@ describe('request deadlines', () => {
     ])
   })
 
-  it('non-buffered route: 60 s of silence after content is TIMEOUT', async () => {
-    const adapter = bound({ manualRoutes: [route], streamImpl: timed(every(50_000, 400_000)) })
-    const events = await play(adapter, { openAt: 459_999, overBy: 460_000 })
-    expect(events.filter((event) => event.type === 'text_delta')).toHaveLength(8)
-    expect(events.at(-1)).toEqual(idleTimeout)
+  // A compatible endpoint may hold a large tool call back until it is complete, so the default
+  // allows minutes of silence inside an answer.
+  it('non-buffered route: 300 s of silence after content is TIMEOUT', async () => {
+    const adapter = bound({
+      manualRoutes: [route],
+      streamImpl: timed([
+        [0, text('a')],
+        [290_000, text('b')],
+      ]),
+    })
+    const events = await play(adapter, { openAt: 589_999, overBy: 590_000 })
+    expect(events).toEqual([
+      { type: 'text_delta', delta: 'a' },
+      { type: 'text_delta', delta: 'b' },
+      idleTimeout,
+    ])
   })
 
   it('no content before firstContentMs is TIMEOUT', async () => {

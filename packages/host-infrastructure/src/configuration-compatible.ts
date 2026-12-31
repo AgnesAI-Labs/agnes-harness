@@ -65,23 +65,50 @@ export const declaresModels = (entry: {
 export const KEYLESS_CREDENTIAL = 'no-key'
 
 /** Capacity for a model nobody described; the account's model defaults can lower the budget. */
-const CONTEXT_WINDOW = 128_000
-const MAX_TOKENS = 8_192
+const UNKNOWN_LIMITS = { contextWindow: 1_000_000, maxTokens: 128_000 } as const
+/**
+ * Output for a model with a described window below the default and no described output limit. It
+ * stays small: an output limit close to the window would make each request ask for all the estimated
+ * remaining room, and an endpoint refuses the request when that estimate is a little too large.
+ */
+const DESCRIBED_WINDOW_MAX_TOKENS = 8_192
+
+/** Limits for a model that no table knows, given the window its endpoint or its user declared. */
+const unknownModelLimits = (
+  contextWindow: number | undefined,
+): { contextWindow: number; maxTokens: number } =>
+  contextWindow === undefined
+    ? UNKNOWN_LIMITS
+    : {
+        contextWindow,
+        maxTokens:
+          contextWindow >= UNKNOWN_LIMITS.contextWindow
+            ? UNKNOWN_LIMITS.maxTokens
+            : DESCRIBED_WINDOW_MAX_TOKENS,
+      }
+
+/** The fallback pair that earlier versions saved with an account. */
+const LEGACY_CONTEXT_WINDOW = 128_000
+const LEGACY_MAX_TOKENS = 8_192
 const MAX_MODELS = 4096
 
-const declared = (id: string, knownModel: KnownModels): ConfigModel => {
-  const known = knownModel(id)
-  return {
-    id,
-    name: id,
-    contextWindow: known?.contextWindow ?? CONTEXT_WINDOW,
-    maxTokens: known?.maxTokens ?? MAX_TOKENS,
-  }
+const declared = (id: string, knownModel: KnownModels, contextWindow?: number): ConfigModel => {
+  const limits = knownModel(id) ?? unknownModelLimits(contextWindow)
+  return { id, name: id, contextWindow: limits.contextWindow, maxTokens: limits.maxTokens }
 }
+
+const pickLimits = ({ contextWindow, maxTokens }: Pick<ConfigModel, 'contextWindow' | 'maxTokens'>) => ({
+  contextWindow,
+  maxTokens,
+})
 
 /** Older declared accounts materialized both fallback limits even when neither was set. */
 export function upgradeLegacyLimits(model: ConfigModel, knownModel: KnownModels): ConfigModel {
-  if (model.limitsUserOverride || model.contextWindow !== CONTEXT_WINDOW || model.maxTokens !== MAX_TOKENS)
+  if (
+    model.limitsUserOverride ||
+    model.contextWindow !== LEGACY_CONTEXT_WINDOW ||
+    model.maxTokens !== LEGACY_MAX_TOKENS
+  )
     return model
   const known = knownModel(model.id)
   return known ? { ...model, contextWindow: known.contextWindow, maxTokens: known.maxTokens } : model
@@ -144,11 +171,11 @@ function compatibleModels(
       throw new ConfigurationError('CONFIG_INVALID_INPUT')
     if (!chatModelAllowed(model.id)) throw new ConfigurationError('CONFIG_CHAT_MODEL_REQUIRED')
     const legacy = model.input && Object.keys(model).every((k) => ['id', 'name', 'input'].includes(k))
-    const declaredModel = { ...declared(model.id, knownModel), ...model }
+    const declaredModel = { ...declared(model.id, knownModel, model.contextWindow), ...model }
     if (
       model.maxTokens !== undefined &&
-      declaredModel.contextWindow === CONTEXT_WINDOW &&
-      declaredModel.maxTokens === MAX_TOKENS
+      declaredModel.contextWindow === LEGACY_CONTEXT_WINDOW &&
+      declaredModel.maxTokens === LEGACY_MAX_TOKENS
     )
       declaredModel.limitsUserOverride = true
     if (
@@ -208,8 +235,15 @@ async function testCompatibleAccount(
     models: ids.map((id) => {
       // What the endpoint reports wins, then what the catalogues know about the same id.
       const contextWindow = contexts.get(id) ?? catalog.get(id)?.contextWindow
-      const maxTokens = outputs.get(id) ?? catalog.get(id)?.maxTokens
       const savedModel = savedModels.get(id)
+      // A saved fallback pair is not a choice, so a window reported later replaces both of its limits.
+      const undescribed =
+        !deps.knownModel(id) &&
+        (!savedModel || isDeepStrictEqual(pickLimits(savedModel), pickLimits(UNKNOWN_LIMITS)))
+      const maxTokens =
+        outputs.get(id) ??
+        catalog.get(id)?.maxTokens ??
+        (undescribed && contextWindow !== undefined ? unknownModelLimits(contextWindow).maxTokens : undefined)
       const input = savedModel?.inputUserOverride
         ? savedModel.input
         : (inputs.get(id) ?? catalog.get(id)?.input ?? deps.knownModel(id)?.input)
@@ -299,7 +333,7 @@ export async function reconcileDeclaredModels(
 /**
  * Probed standard efforts use the standard chat field and native replay of signed reasoning,
  * without changing the system role or adding history placeholders. Without probed efforts,
- * preserve the original defaults, known-model replay rules and explicit user overrides.
+ * reasoning that the endpoint returned is still replayed, and explicit user overrides apply.
  */
 function compatibleModelRecord(
   account: Readonly<{ route: string; baseUrl: string }>,
@@ -308,6 +342,7 @@ function compatibleModelRecord(
   knownModel: KnownModels,
 ): ModelRecord {
   const known = knownModel(model.id)
+  const limits = known ?? unknownModelLimits(model.contextWindow)
   const thinkingLevelMap =
     model.thinkingEfforts === undefined && model.reasoning === true
       ? standardThinkingMap(model.thinkingLevelMap)
@@ -333,10 +368,12 @@ function compatibleModelRecord(
     input: [...(known?.input ?? ['text'])],
     ...(model.cost ? {} : { pricingUnknown: true as const }),
     cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: model.contextWindow ?? known?.contextWindow ?? CONTEXT_WINDOW,
-    maxTokens: model.maxTokens ?? known?.maxTokens ?? MAX_TOKENS,
+    contextWindow: model.contextWindow ?? limits.contextWindow,
+    maxTokens: model.maxTokens ?? limits.maxTokens,
     toolCallFormats: ['native'],
-    thinkingReplay: thinkingLevelMap ? 'native' : (known?.thinkingReplay ?? 'drop'),
+    // Reasoning goes back only when the endpoint returned some. A model that does not get its own
+    // reasoning back plans the whole task again at each step.
+    thinkingReplay: known?.thinkingReplay ?? 'native',
     contract_id: null,
   }
   return applyModelConfiguration(record, model)

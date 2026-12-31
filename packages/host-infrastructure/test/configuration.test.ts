@@ -534,8 +534,8 @@ it('uses endpoint context limits over saved fallbacks and preserves them in runt
   expect(result.models.map(({ id, contextWindow }) => [id, contextWindow])).toEqual([
     ['kimi-k3', 1048576],
     ['nested', 262144],
-    ['invalid', 128000],
-    ['missing', 128000],
+    ['invalid', 1000000],
+    ['missing', 1000000],
   ])
   await service.save({ ...account, model: 'kimi-k3', models: result.models })
   const reopened = createConfigurationService({ home: root, profile: 'local-dev' })
@@ -708,7 +708,10 @@ it('saves probed compatible reasoning and reopens with exact effort and native r
   )
   expect(bodies[3]).not.toHaveProperty('reasoning_effort')
   expect(bodies[4]).not.toHaveProperty('reasoning_effort')
-  expect(bodies[4]?.messages.find(({ role }) => role === 'assistant')).not.toHaveProperty('reasoning_content')
+  // A model without probed efforts gets the reasoning in the history back too.
+  expect(bodies[4]?.messages.find(({ role }) => role === 'assistant')?.reasoning_content).toBe(
+    'prior thought',
+  )
 })
 
 it.each(['legacy', 'fresh', 'explicit'] as const)(
@@ -782,26 +785,28 @@ it('probed output limit overrides the saved value, like the context window', asy
   const result = await service.test(account)
   expect(result.models.map(({ id, contextWindow, maxTokens }) => [id, contextWindow, maxTokens])).toEqual([
     ['probed', 1000000, 256000],
-    ['silent', 128000, 4096],
+    ['silent', 1000000, 4096],
   ])
   // With nothing saved or typed, a model the endpoint is silent about keeps the fallback.
   const fresh = await service.test({ providerId: 'openai-compatible', baseUrl: server.baseUrl })
   expect(fresh.models.map(({ id, maxTokens }) => [id, maxTokens])).toEqual([
     ['probed', 256000],
-    ['silent', 8192],
+    ['silent', 128000],
   ])
 })
 
 it('reads limits that a gateway publishes only on the detail listing', async () => {
-  const server = await fixture(['gated', 'plain'], 200, [
+  const server = await fixture(['gated', 'plain', 'window-only'], 200, [
     { id: 'gated', max_input_tokens: 1000000, max_output_tokens: 256000 },
     { id: 'plain' },
+    { id: 'window-only', context_length: 131072 },
   ])
   const service = createConfigurationService({ home: await home(), profile: 'local-dev' })
   const result = await service.test({ providerId: 'openai-compatible', baseUrl: server.baseUrl })
   expect(result.models.map(({ id, contextWindow, maxTokens }) => [id, contextWindow, maxTokens])).toEqual([
     ['gated', 1000000, 256000],
-    ['plain', 128000, 8192],
+    ['plain', 1000000, 128000],
+    ['window-only', 131072, 8192],
   ])
   expect(server.requests.map((request) => request.url)).toEqual(['/v1/models?detail=true'])
 })
@@ -845,7 +850,7 @@ it('connects an OpenAI-compatible endpoint with its own model ids, with or witho
   const service = createConfigurationService({ home: root, profile: 'local-dev' })
   expect((await service.providers()).providers.some((row) => row.id === 'openai-compatible')).toBe(true)
   const compatible = { providerId: 'openai-compatible', baseUrl: server.baseUrl }
-  const listed = { id: 'my-model', name: 'my-model', contextWindow: 128000, maxTokens: 8192 }
+  const listed = { id: 'my-model', name: 'my-model', contextWindow: 1000000, maxTokens: 128000 }
   // No intersection with a reviewed catalogue, and no key needed to list.
   expect(await service.test(compatible)).toEqual({
     models: [listed, { ...listed, id: 'qwen-plus', name: 'qwen-plus' }],
@@ -894,7 +899,7 @@ it('connects an OpenAI-compatible endpoint with its own model ids, with or witho
   expect(saved.accounts?.[0]).toMatchObject({
     providerId: 'openai-compatible',
     model: 'hand-typed',
-    models: [{ id: 'hand-typed', name: 'hand-typed', contextWindow: 128000, maxTokens: 8192 }],
+    models: [{ id: 'hand-typed', name: 'hand-typed', contextWindow: 1000000, maxTokens: 128000 }],
     credentialConfigured: true,
   })
   expect(saved.defaultAccountId).toBe('relay')
@@ -942,9 +947,9 @@ it('connects an OpenAI-compatible endpoint with its own model ids, with or witho
     reasoning: false,
     input: ['text'],
     toolCallFormats: ['native'],
-    thinkingReplay: 'drop',
-    contextWindow: 128000,
-    maxTokens: 8192,
+    thinkingReplay: 'native',
+    contextWindow: 1000000,
+    maxTokens: 128000,
   })
   expect(routes[1]?.models?.map((model) => model.id)).toEqual(['qwen-plus', 'my-model'])
   const keyed = routes[1]?.credentialRef
@@ -2358,12 +2363,12 @@ it('inherits image input from the matching official catalogue, else from the cat
     baseUrl: 'https://gateway.invalid/v1',
   })
   expect(gateway.models[0]?.input).toEqual(['text', 'image'])
-  // Its capacity comes from the same catalogue entry rather than the 128K default.
+  // Its capacity comes from the same catalogue entry rather than the fallback.
   expect(gateway.models[0]).toMatchObject({ contextWindow: model.contextWindow, maxTokens: model.maxTokens })
-  expect(model.contextWindow).not.toBe(128_000)
+  expect(model.contextWindow).not.toBe(1_000_000)
   // An id no catalogue knows keeps the text fallback and the default capacity.
   expect(gateway.models[1]).not.toHaveProperty('input')
-  expect(gateway.models[1]).toMatchObject({ contextWindow: 128_000, maxTokens: 8_192 })
+  expect(gateway.models[1]).toMatchObject({ contextWindow: 1_000_000, maxTokens: 128_000 })
 })
 
 it('applies known vision defaults to a saved compatible account without rewriting it', async () => {

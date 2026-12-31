@@ -38,14 +38,56 @@ describe('compatible account known models', () => {
     })
   })
 
-  it('unknown model unchanged', () => {
+  it('unknown model replays reasoning and gets the large default capacity', () => {
     const [saved] = policy.compatibleModels(entry, 'https://example.test/v1', [{ id: 'foo-1', name: 'Foo' }])
-    expect(record(saved as ConfigModel)).toMatchObject({
+    const expected = {
       reasoning: false,
-      thinkingReplay: 'drop',
-      contextWindow: 128_000,
-      maxTokens: 8_192,
-    })
+      input: ['text'],
+      thinkingReplay: 'native',
+      contextWindow: 1_000_000,
+      maxTokens: 128_000,
+    }
+    expect(record(saved as ConfigModel)).toMatchObject(expected)
+    expect(record({ id: 'foo-1', name: 'Foo' })).toMatchObject(expected)
+  })
+
+  it('unknown model with only a declared window keeps the small output fallback', () => {
+    const [saved] = policy.compatibleModels(entry, 'https://example.test/v1', [
+      { id: 'foo-1', name: 'Foo', contextWindow: 131_072 },
+    ])
+    expect(record(saved as ConfigModel)).toMatchObject({ contextWindow: 131_072, maxTokens: 8_192 })
+  })
+
+  it.each([
+    [32_768, 8_192],
+    [999_999, 8_192],
+    [1_000_000, 128_000],
+    [2_000_000, 128_000],
+  ])(
+    'an unknown model with a reported window of %i gets an output limit of %i',
+    async (window, maxTokens) => {
+      const result = await policy.testCompatibleAccount(
+        { entry, baseUrl: 'https://example.test/v1', apiKey: 'k' },
+        { list: async () => ({ ids: ['foo-1'], contextWindows: { 'foo-1': window } }) },
+      )
+      expect(result.models[0]).toMatchObject({ contextWindow: window, maxTokens })
+    },
+  )
+
+  it.each([
+    ['the saved fallback pair', { contextWindow: 1_000_000, maxTokens: 128_000 }, 8_192],
+    ['a saved output limit', { contextWindow: 1_000_000, maxTokens: 20_000 }, 20_000],
+  ])('a window reported later replaces %s', async (_label, limits, maxTokens) => {
+    const result = await policy.testCompatibleAccount(
+      {
+        entry,
+        baseUrl: 'https://example.test/v1',
+        apiKey: 'k',
+        saved: [{ id: 'foo-1', name: 'Foo', ...limits }],
+      },
+      { list: async () => ({ ids: ['foo-1'], contextWindows: { 'foo-1': 131_072 } }) },
+    )
+    expect(result.models[0]).toMatchObject({ contextWindow: 131_072, maxTokens })
   })
 
   it('user values win', () => {
@@ -73,7 +115,7 @@ describe('compatible account known models', () => {
     )
     expect(result.models.map((m) => [m.id, m.contextWindow, m.maxTokens])).toEqual([
       ['deepseek-v4-flash', 1_000_000, 256_000],
-      ['foo-1', 128_000, 8_192],
+      ['foo-1', 1_000_000, 128_000],
     ])
   })
 })
