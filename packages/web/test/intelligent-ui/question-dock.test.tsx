@@ -1,13 +1,16 @@
 /** @vitest-environment happy-dom */
 Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { value: true, configurable: true })
 
+import { Context } from '@agnes/cordis'
 import type { UINode } from '@agnes/protocol'
 import type { UiActionParams, UiSurfaceRecord } from '@agnes/protocol/gen/intelligent-ui'
+import { conversationCards, SlotRegistry, workbenchPanels } from '@agnes/web-client'
 import { createDocumentLocaleSource } from '@agnes/web-ui'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
 import { IntelligentUiClient } from '../../../web-conversation/src/intelligent-ui/client.js'
+import { mountIntelligentUi } from '../../../web-conversation/src/intelligent-ui/mount.js'
 import {
   IntelligentInline,
   IntelligentPanel,
@@ -21,69 +24,7 @@ import {
   questionSubmission,
 } from '../../../web-conversation/src/intelligent-ui/question-dock.js'
 import { attachIntelligentBinding } from '../../../web-conversation/src/intelligent-ui/turn-views.js'
-import { financeRecord, uiPage, uiReceipt } from './fixture.js'
-
-/** The record ask_user_question leaves behind (packages/base/extensions/interaction/src/question.ts). */
-const questionRecord = (status: UiSurfaceRecord['status'] = 'open'): UiSurfaceRecord => ({
-  owner: 'agnes/intelligent-ui',
-  lane: 'main',
-  taskId: 'question',
-  createdSeq: 2,
-  updatedSeq: 2,
-  status,
-  surface: {
-    id: 'card-q',
-    revision: 1,
-    title: 'Questions',
-    titleKey: 'ui.question.title',
-    placement: { inline: true, workbench: false, preferred: 'inline' },
-    components: [
-      {
-        id: 'answers',
-        kind: 'form',
-        dataKey: 'draft',
-        actionIds: ['submit'],
-        schema: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['format', 'topics'],
-          properties: {
-            format: {
-              title: 'Which format do you want?',
-              type: 'string',
-              minLength: 1,
-              enum: ['HTML slides', 'PPTX'],
-              'x-ui-choices': ['HTML slides', 'PPTX'],
-            },
-            topics: {
-              title: 'What should it cover?',
-              type: 'array',
-              minItems: 1,
-              items: { type: 'string', minLength: 1, enum: ['Food', 'Transport'] },
-              'x-ui-choices': ['Food', 'Transport'],
-            },
-          },
-        },
-      },
-    ],
-    data: { draft: {}, question: { kind: 'ask_user_question', deadline: 0, labels: { format: 'Format' } } },
-    actions: [
-      {
-        id: 'submit',
-        label: 'Submit',
-        tool: 'ui_submit',
-        style: 'primary',
-        argsTemplate: { surfaceId: { literal: 'card-q' }, answers: { from: 'input', key: 'answers' } },
-        paramsSchema: {
-          type: 'object',
-          required: ['surfaceId', 'answers'],
-          additionalProperties: false,
-          properties: { surfaceId: { const: 'card-q' }, answers: { type: 'object' } },
-        },
-      },
-    ],
-  },
-})
+import { financeRecord, questionRecord, uiPage, uiReceipt } from './fixture.js'
 
 async function mount(records: UiSurfaceRecord[], extra?: ReturnType<typeof createElement>) {
   const action = vi.fn(async (params: UiActionParams) =>
@@ -221,6 +162,73 @@ describe('question dock', () => {
     expect(view.host.querySelector('[data-testid="question-card"]')).toBeNull()
     expect(view.host.querySelector('[data-testid="ui-surface-card-q"]')).toBeNull()
     await view.cleanup()
+  })
+})
+
+describe('unsent answers', () => {
+  it('are on the card again after a look at another conversation', async () => {
+    const call = vi.fn(async (_method: string, params: { sessionId: string }) => ({
+      ...uiPage(questionRecord()),
+      sessionId: params.sessionId,
+      surfaces: params.sessionId === 'asking' ? [questionRecord()] : [],
+    }))
+    let switched = () => {}
+    const session = {
+      sessionId: 'asking',
+      readiness: { getSnapshot: () => ({ status: 'ready' }), subscribe: () => () => {} },
+      subscribe(listener: () => void) {
+        switched = listener
+        return () => {}
+      },
+    }
+    const show = (id: string) =>
+      act(async () => {
+        session.sessionId = id
+        switched()
+      })
+    const ctx = new Context()
+    const registry = new SlotRegistry(ctx)
+    registry.declare('conversation.view', { kind: 'list', scope: 'session' })
+    const dispose = mountIntelligentUi({
+      contributions: { conversationCards, workbenchPanels },
+      client: {
+        call,
+        on: () => () => {},
+        sessions: { get: (id: string) => ({ id, listeners: new Set(), attached: true }) },
+      } as never,
+      registry,
+      session: session as never,
+      locale: { register: () => () => {}, t: (key: string) => key } as never,
+      approval: () => {},
+    })
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const find = (testId: string) => host.querySelector<HTMLInputElement>(`[data-testid="${testId}"]`)
+    try {
+      await act(async () => root.render(createElement(QuestionDock)))
+      await vi.waitFor(() => expect(find('question-card')).not.toBeNull())
+      await act(async () => find('question-option-format-1')?.click())
+      await show('elsewhere')
+      await vi.waitFor(() => expect(find('question-card')).toBeNull())
+      // Back for a moment only, away again before the card was read.
+      act(() => {
+        session.sessionId = 'asking'
+        switched()
+        session.sessionId = 'elsewhere'
+        switched()
+      })
+      await show('asking')
+      await vi.waitFor(() => expect(find('question-card')).not.toBeNull())
+      await act(async () => find('question-step-0')?.click())
+      expect(find('question-option-format-1')?.checked).toBe(true)
+      expect(call.mock.calls.filter(([method]) => method === '_agnes/v1/ui.action')).toEqual([])
+    } finally {
+      await act(async () => root.unmount())
+      dispose()
+      host.remove()
+      await ctx.fiber.dispose()
+    }
   })
 })
 

@@ -11,7 +11,7 @@ import {
   UiSurfaceRecord,
   X_AGNES_UI_LIMITS,
 } from '@agnes/protocol/gen/intelligent-ui'
-import { boundedUiJson, displayableIntelligentSurface } from '@agnes/web-ui'
+import { boundedUiJson, displayableIntelligentSurface, questionForm } from '@agnes/web-ui'
 import type { IntelligentUiServer, UiCommandStorage } from './types.js'
 
 export interface UiDraft {
@@ -20,6 +20,8 @@ export interface UiDraft {
   selection: Record<string, string[]>
   invalid: Set<string>
 }
+/** Unsent question answers by conversation, kept while another conversation is on the page. */
+export type UiUnsentDrafts = Map<string, ReadonlyMap<string, UiDraft>>
 export type UiSnapshot = Readonly<{
   surfaces: readonly UiSurfaceRecord[]
   receipts: readonly UiActionReceipt[]
@@ -61,6 +63,8 @@ export class IntelligentUiClient {
   private snapshot: UiSnapshot = { surfaces: [], receipts: [], ready: false, watermark: 0 }
   private readonly listeners = new Set<() => void>()
   private readonly drafts = new Map<string, UiDraft>()
+  /** Surfaces whose draft holds the user's own input. */
+  private readonly edited = new Set<string>()
   private readonly changed = new Set<string>()
   private readonly commands = new Map<string, UiActionParams>()
   private readonly sending = new Set<string>()
@@ -87,7 +91,12 @@ export class IntelligentUiClient {
     private readonly server: IntelligentUiServer,
     private readonly storage?: UiCommandStorage,
     private readonly commandId: () => string = () => crypto.randomUUID(),
+    private readonly unsent?: UiUnsentDrafts,
   ) {
+    for (const [id, draft] of unsent?.get(sessionId) ?? []) {
+      this.drafts.set(id, draft)
+      this.edited.add(id)
+    }
     // Persist only transport identity, never invent a receipt on reload.
     try {
       const raw: unknown = JSON.parse(storage?.getItem(storageKey(sessionId)) ?? '[]')
@@ -279,6 +288,7 @@ export class IntelligentUiClient {
       if (record.status === 'closed') {
         this.confirming.delete(record.surface.id)
         this.drafts.delete(record.surface.id)
+        this.edited.delete(record.surface.id)
         this.retryRows.delete(record.surface.id)
       }
       if (
@@ -299,6 +309,7 @@ export class IntelligentUiClient {
         this.confirming.delete(record.surface.id)
         this.retryRows.delete(record.surface.id)
         this.drafts.delete(record.surface.id)
+        this.edited.delete(record.surface.id)
       }
     }
     const latest = new Map<string, UiActionReceipt>()
@@ -323,6 +334,8 @@ export class IntelligentUiClient {
       watermark,
     }
     this.lastSeen = watermark
+    // Adopted now. Until here a quick switch away must find them again.
+    this.unsent?.delete(this.sessionId)
     for (const receipt of latest.values()) this.finishCommand(receipt)
     this.persist()
     if (attach) await this.server.attach(watermark)
@@ -468,6 +481,7 @@ export class IntelligentUiClient {
     this.confirming.delete(id)
     this.retryRows.delete(id)
     this.drafts.delete(id)
+    this.edited.delete(id)
     this.emit()
   }
   setInput(id: string, componentId: string, value: unknown): void {
@@ -480,6 +494,7 @@ export class IntelligentUiClient {
     }
     draft.invalid.delete(`${componentId}:bounds`)
     draft.input[componentId] = value as JsonValue
+    this.edited.add(id)
     this.emit()
   }
   setSelection(id: string, componentId: string, ids: string[]): void {
@@ -679,6 +694,14 @@ export class IntelligentUiClient {
     if (!active(receipt)) this.commands.delete(receipt.commandId)
   }
   dispose(): void {
+    const unsent = new Map<string, UiDraft>()
+    for (const [id, draft] of this.drafts) {
+      const record = this.edited.has(id) ? this.record(id) : undefined
+      // Only questions: other forms can follow live data, which an old draft would hide.
+      if (record?.status === 'open' && questionForm(record.surface))
+        unsent.set(id, { ...draft, invalid: new Set() })
+    }
+    if (unsent.size) this.unsent?.set(this.sessionId, unsent)
     this.disposed = true
     this.stopListening?.()
     this.stopListening = undefined
