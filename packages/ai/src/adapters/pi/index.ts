@@ -31,7 +31,7 @@ import { invalidBadRequest, statedRetryAfterMs } from './errors.js'
 import { providerPayloadImageError, serializedPayloadBytes } from './input-limits.js'
 import { piLocalBounds } from './local-bounds.js'
 import { piLocalCount, renderedContext } from './local-count.js'
-import { discardedOutput, failedBeforeConnect, networkFailure } from './network.js'
+import { connectionDropped, discardedOutput, failedBeforeConnect } from './network.js'
 import { guardedApis, sendRefused } from './physical-send.js'
 import { preflight } from './preflight.js'
 import { privateOutputError, producerEvents } from './private-output.js'
@@ -47,6 +47,7 @@ import {
   observeRetry,
   StreamAttempt,
   StreamWatchdog,
+  streamLimits,
 } from './stream-watchdog.js'
 import { measuredWireTokens, PiTerminalEvidence, translateEvent, withResponse } from './translate.js'
 import { compatiblePayload, geminiToolSignatures, type PiStream, streamOverApi } from './wire.js'
@@ -338,12 +339,9 @@ export class PiAdapter extends WireAdapter {
     // metadata of the attempt that replaced it.
     const isOpenAIStream = decl.api === 'openai-completions' || decl.api === 'openai-responses'
     const buffered = buffersToolCalls(decl.baseUrl, this.providerId)
-    const BUFFERED_STREAM_IDLE_MS = 600_000
     const firstContentMs = Math.min(opts.timeoutMs.total, networkTimeouts?.requestMs ?? 300_000)
     const firstTokenMs = buffered ? undefined : opts.timeoutMs.firstToken
-    const idleMs = buffered
-      ? Math.max(BUFFERED_STREAM_IDLE_MS, networkTimeouts?.requestMs ?? 0)
-      : (networkTimeouts?.streamIdleMs ?? 60_000)
+    const { idleMs, finishMs } = streamLimits(buffered, networkTimeouts)
     const network = createDeploymentFetch({
       ...networkTimeouts,
       streamIdleMs: idleMs,
@@ -399,7 +397,7 @@ export class PiAdapter extends WireAdapter {
         }
       },
       network.fetch,
-      isOpenAIStream ? idleMs : undefined,
+      isOpenAIStream ? finishMs : undefined,
       captureMinimum,
       { api: decl.api, route, req, localLimit, prefix, drained, signal: inner.signal, added },
       frames,
@@ -535,11 +533,18 @@ export class PiAdapter extends WireAdapter {
         })
         const provisional: WireEvent[] = []
         let provisionalChars = 0
+        // An answer that started, with reasoning or text, and then went silent is the caller's to
+        // retry. The silence alone can outlast the first-content window that bounds the retries here.
+        // The SDK and the transport run idle timers of the same length, so any of them can end it.
+        let stalled = false
+        const noteStall = (event: WireEvent) => {
+          stalled = firstSeen && event.type === 'error' && event.code === 'TIMEOUT' && !inner.signal.aborted
+        }
         const spentBeforeContent = () =>
-          !emitted && opts.retry !== false && this.maxRetries > 0 && attempt > 0
+          !emitted && !stalled && opts.retry !== false && this.maxRetries > 0 && attempt > 0
         const hasRetryBudget = () => opts.retry !== false && attempt < this.maxRetries
         const mayRetry = hasRetryBudget()
-        const canRetryFailure = () => !emitted && hasRetryBudget() && !inner.signal.aborted
+        const canRetryFailure = () => !emitted && !stalled && hasRetryBudget() && !inner.signal.aborted
         const observer = terminal?.streamObserver(
           opts.observeTerminal ?? {},
           attemptWatch.signal,
@@ -703,6 +708,7 @@ export class PiAdapter extends WireAdapter {
               if (progress !== 'none') contentSeen = true
               if (w.type === 'done') observed.status = 'completed'
               if (w.type === 'error') observed.status = w.reason === 'aborted' ? 'cancelled' : 'failed'
+              noteStall(w)
               if (progress === 'visible') {
                 firstSeen = true
                 watchdog.content()
@@ -765,7 +771,8 @@ export class PiAdapter extends WireAdapter {
                 }
                 break
               }
-              if (w.type !== 'error') yield* provisional.splice(0)
+              // A stalled answer is shown as started, so that the caller asks for smaller steps.
+              if (w.type !== 'error' || stalled) yield* provisional.splice(0)
               if (w.type === 'error' && w.retryable && (spentBeforeContent() || opts.signal.aborted))
                 w = { ...w, retryable: false }
               if (
@@ -811,6 +818,7 @@ export class PiAdapter extends WireAdapter {
           const response = localError ? {} : withResponse(wire)
           if (event.retryable && (retryPolicies.get(wire)?.refused || permanentClientError(wire.status)))
             event.retryable = false
+          noteStall(event)
           const knownUnsent = fetch !== undefined && this.streamImpl === streamOverApi && !fetchEntered
           const safeInitializationRetry =
             !iterator &&
@@ -824,16 +832,15 @@ export class PiAdapter extends WireAdapter {
             if (!knownUnsent && observed.status === 'not-sent') observed.status = 'unknown'
             initializationError = { ...event, retryable: false, ...response }
           } else if (event.retryable && canRetryFailure()) {
-            const dropped =
-              !attemptWatch.signal.aborted &&
-              (failures.has(wire) || networkFailure(error, 'stream') !== undefined)
-            if ((attemptWatch.idleExpired || provisional.length) && tooManyDiscarded(dropped)) {
+            const dropped = connectionDropped(error, attemptWatch.signal, failures.has(wire))
+            if (provisional.length && tooManyDiscarded(dropped)) {
               yield { ...event, retryable: false, ...response }
               return
             }
             retryAfter = nextRetryDelay(attempt + 1)
             retryError = event
           } else {
+            if (stalled) yield* provisional.splice(0)
             yield {
               ...event,
               ...(event.retryable && spentBeforeContent() ? { retryable: false } : {}),

@@ -123,7 +123,14 @@ describe('the hook-runner-takeover example (replacement scenario)', () => {
     const { host } = await createTestHost({
       dataDir,
       packageDirs,
-      script: [callDemo('BLOCK_ME'), callDemo('allowed text'), [{ type: 'text_delta', delta: 'done' }]],
+      script: [
+        callDemo('BLOCK_ME'),
+        callDemo('allowed text'),
+        [
+          { type: 'text_delta', delta: 'done' },
+          { type: 'done', reason: 'stop' },
+        ],
+      ],
       runtimePluginCatalogue: [hotTool.snapshot, takeover.snapshot],
       extensionLoader: {
         import: async (file) => (await import(pathToFileURL(file).href)) as Record<string, unknown>,

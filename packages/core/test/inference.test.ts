@@ -2037,18 +2037,19 @@ describe('Inference segment', () => {
       const s = await openSession({ provider, clock: () => now })
       await s.session.enqueue('next-turn', { content: [{ type: 'text', text: 'hi' }], actor })
       await s.session.acceptInput()
-      await s.session.runInference()
-      now += 10_000
-      expect(await s.session.runInference()).toEqual({ phase: 'inference' })
-      now += 10_000
+      // The first request plus five retries; each wait is longer than the backoff before it.
+      for (let request = 1; request <= 5; request++) {
+        expect(await s.session.runInference()).toEqual({ phase: 'inference' })
+        now += 20_000
+      }
       expect(await s.session.runInference()).toEqual({ phase: 'failure_drain' })
       expect((await s.session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
         'error',
       )
-      expect(provider.requests).toHaveLength(3)
+      expect(provider.requests).toHaveLength(6)
       expect((await s.log.scan({ type: 'turn/end', limit: 5 }))[0]?.data).toMatchObject({
         reason: 'error',
-        error: { code, message: expect.stringContaining('retries exhausted after 3 attempts') },
+        error: { code, message: expect.stringContaining('retries exhausted after 6 attempts') },
       })
       expect(s.session.pendingEffects()).toEqual([])
     },
