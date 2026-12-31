@@ -223,6 +223,23 @@ it('lists every input waiting on the owner and every parked message without a ke
   expect(badge.getSnapshot()).toBe(3)
 })
 
+it('takes the error line away once reading again works', async () => {
+  let reachable = true
+  const call = vi.fn(async (_method: string, _params: unknown) => {
+    if (!reachable) throw new Error('offline')
+    return listed()
+  })
+  register(legacyCaller(call as Call))
+  await vi.waitFor(() => expect(homeEntries.get(OWNER_INPUT_ENTRY)?.badge?.getSnapshot()).toBe(4))
+  reachable = false
+  mountOwnerPage()
+  await vi.waitFor(() => expect(bodyText()).toContain('The list could not be read.'))
+  reachable = true
+  buttons('Read again')[0]?.click()
+  await vi.waitFor(() => expect(bodyText()).toContain('are you still there?'))
+  expect(bodyText()).not.toContain('The list could not be read.')
+})
+
 it('the home entry appears with its count once something waits on the owner, and not before', async () => {
   vi.useFakeTimers()
   const initial = pendingList()

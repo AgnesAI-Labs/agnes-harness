@@ -187,7 +187,10 @@ export function OwnerInputPanel({
         sessionId,
         key: inputKey,
       })
-      if (live.current) setView(next)
+      if (live.current) {
+        setView(next)
+        setNotice(undefined)
+      }
       return true
     } catch {
       if (live.current) setNotice('readFailed')
