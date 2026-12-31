@@ -4,6 +4,24 @@ import type { AdapterStreamOptions, WireEvent } from '../../adapter.js'
 import { observeBounded } from '../../passive-observer.js'
 import { retryErrorDetails } from './errors.js'
 
+/**
+ * Silence allowed inside an answer. Some endpoints, the Agnes gateway among them, send a tool call
+ * only when it is complete, and writing one large file can take more than five minutes.
+ */
+const DEFAULT_STREAM_IDLE_MS = 600_000
+/** Wait after the finish frame for trailing usage. Nothing else is held back by then. */
+const MAX_FINISH_GRACE_MS = 60_000
+
+export const streamIdleLimit = (
+  buffered: boolean,
+  timeouts?: { requestMs?: number | undefined; streamIdleMs?: number | undefined },
+) =>
+  buffered
+    ? Math.max(DEFAULT_STREAM_IDLE_MS, timeouts?.requestMs ?? 0)
+    : (timeouts?.streamIdleMs ?? DEFAULT_STREAM_IDLE_MS)
+
+export const finishGraceLimit = (idleMs: number) => Math.min(idleMs, MAX_FINISH_GRACE_MS)
+
 export function observeRetry(
   { reportRetry }: AdapterStreamOptions,
   attempt: number,

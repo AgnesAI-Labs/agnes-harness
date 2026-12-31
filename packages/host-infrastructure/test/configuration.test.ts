@@ -708,7 +708,10 @@ it('saves probed compatible reasoning and reopens with exact effort and native r
   )
   expect(bodies[3]).not.toHaveProperty('reasoning_effort')
   expect(bodies[4]).not.toHaveProperty('reasoning_effort')
-  expect(bodies[4]?.messages.find(({ role }) => role === 'assistant')).not.toHaveProperty('reasoning_content')
+  // A model without probed efforts gets the reasoning in the history back too.
+  expect(bodies[4]?.messages.find(({ role }) => role === 'assistant')?.reasoning_content).toBe(
+    'prior thought',
+  )
 })
 
 it.each(['legacy', 'fresh', 'explicit'] as const)(
@@ -793,15 +796,17 @@ it('probed output limit overrides the saved value, like the context window', asy
 })
 
 it('reads limits that a gateway publishes only on the detail listing', async () => {
-  const server = await fixture(['gated', 'plain'], 200, [
+  const server = await fixture(['gated', 'plain', 'window-only'], 200, [
     { id: 'gated', max_input_tokens: 1000000, max_output_tokens: 256000 },
     { id: 'plain' },
+    { id: 'window-only', context_length: 131072 },
   ])
   const service = createConfigurationService({ home: await home(), profile: 'local-dev' })
   const result = await service.test({ providerId: 'openai-compatible', baseUrl: server.baseUrl })
   expect(result.models.map(({ id, contextWindow, maxTokens }) => [id, contextWindow, maxTokens])).toEqual([
     ['gated', 1000000, 256000],
     ['plain', 128000, 8192],
+    ['window-only', 131072, 8192],
   ])
   expect(server.requests.map((request) => request.url)).toEqual(['/v1/models?detail=true'])
 })
@@ -942,7 +947,7 @@ it('connects an OpenAI-compatible endpoint with its own model ids, with or witho
     reasoning: false,
     input: ['text'],
     toolCallFormats: ['native'],
-    thinkingReplay: 'drop',
+    thinkingReplay: 'native',
     contextWindow: 128000,
     maxTokens: 8192,
   })
@@ -3139,4 +3144,23 @@ it('previews new dynamic models without publishing them or invalidating the inst
   await service.test(input, undefined, changed)
   expect(changed).toHaveBeenCalled()
   expect((await service.get()).accounts?.[0]?.models.map((m) => m.id)).toEqual(ids)
+})
+
+it('keeps an empty limit automatic after a declared account is saved and reopened', async () => {
+  const root = await home()
+  const open = () => createConfigurationService({ home: root, profile: 'test' })
+  const row = { id: 'local-1', name: 'Local', contextWindow: 1_000_000, limitsUserOverride: true as const }
+  await open().save({
+    providerId: 'openai-compatible',
+    accountId: 'limits',
+    baseUrl: 'http://127.0.0.1:9/v1',
+    model: 'local-1',
+    modelSelection: ['local-1'],
+    models: [row],
+  })
+  const [saved] = (await open().get()).accounts?.[0]?.models ?? []
+  expect(saved).toMatchObject(row)
+  expect(saved).not.toHaveProperty('maxTokens')
+  const route = (await open().profileInput()).provider?.routes?.[0]
+  expect(route?.models?.[0]).toMatchObject({ contextWindow: 1_000_000, maxTokens: 128_000 })
 })

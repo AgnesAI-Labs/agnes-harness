@@ -638,7 +638,15 @@ describe('createSession', () => {
   // will ever be: a ledger that ended cleanly is opened exactly as it was before recovery existed.
   it('appends nothing and reports nothing when the session needed no recovery', async () => {
     const dataDir = tmp()
-    const first = await createTestHost({ dataDir, script: [[{ type: 'text_delta', delta: 'hi' }]] })
+    const first = await createTestHost({
+      dataDir,
+      script: [
+        [
+          { type: 'text_delta', delta: 'hi' },
+          { type: 'done', reason: 'stop' },
+        ],
+      ],
+    })
     const a = await first.host.createSession({ cwd: dataDir })
     await a.enqueue('next-turn', {
       content: [{ type: 'text', text: 'hello' }],

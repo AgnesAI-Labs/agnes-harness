@@ -13,6 +13,9 @@ it.each([
   [{ context_length: Number.MAX_SAFE_INTEGER + 1 }, undefined],
   [{ max_input_tokens: 200000 }, 200000],
   [{ context_length: 1048576, max_input_tokens: 200000 }, 1048576],
+  [{ max_model_len: 1000000 }, 1000000],
+  [{ context_length: 262144, max_model_len: 1000000 }, 262144],
+  [{ max_model_len: '1000000' }, undefined],
 ])('reads valid provider context limits from %j', async (metadata, capacity) => {
   const result = await fetchProviderModels({
     api: 'openai-completions',

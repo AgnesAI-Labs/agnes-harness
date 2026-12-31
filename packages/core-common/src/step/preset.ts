@@ -93,7 +93,7 @@ export function presetDefaults(): PresetView {
       route: { primary: 'default' },
       thinking: {},
       id: {},
-      retry: { maxAttempts: 3, baseDelayMs: 1000 },
+      retry: { maxAttempts: 6, baseDelayMs: 1000 },
       timeoutMs: 600000,
     },
     budget: {

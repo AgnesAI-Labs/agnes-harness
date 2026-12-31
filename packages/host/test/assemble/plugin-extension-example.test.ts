@@ -83,7 +83,13 @@ describe('the hot-tool-plugin example', () => {
     const { host } = await createTestHost({
       dataDir,
       packageDirs,
-      script: [callStats, [{ type: 'text_delta', delta: 'three words' }]],
+      script: [
+        callStats,
+        [
+          { type: 'text_delta', delta: 'three words' },
+          { type: 'done', reason: 'stop' },
+        ],
+      ],
       runtimePluginCatalogue: [source()],
       extensionLoader: {
         import: async (file) => (await import(pathToFileURL(file).href)) as Record<string, unknown>,
