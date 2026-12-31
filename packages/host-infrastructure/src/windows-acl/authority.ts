@@ -70,7 +70,7 @@ export type WindowsAclPlatform = Readonly<{
   rootIdentity(path: string): Promise<WindowsObjectIdentity>
   /** Creates the directory if needed, then proves it is this account's, private and not a link. */
   ensurePrivateDirectory(path: string): Promise<void>
-  /** Creates one directory that must not exist yet; it inherits its parent's permissions. */
+  /** Creates one private directory that must not exist yet. */
   createDirectory(path: string): Promise<void>
   /** Removes a directory tree; a missing directory is success. */
   removeDirectory(path: string): Promise<void>
