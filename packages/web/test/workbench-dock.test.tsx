@@ -1005,12 +1005,14 @@ it('cycles visible trace and plugin docks in both directions and leaves modal fo
       if (event.key === 'Escape') right.hidden = true
     })
     right.querySelector('button')!.focus()
-    cycleTaskFocus(new KeyboardEvent('keydown', { key: 'F6', cancelable: true }))
-    expect(right.hidden).toBe(true)
-    expect(document.activeElement).toBe(document.getElementById('plugin-action'))
     const originalWidth = window.innerWidth
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 900 })
     try {
+      // An overlay closes when focus leaves it; from 901px on the dock is a column and stays.
+      cycleTaskFocus(new KeyboardEvent('keydown', { key: 'F6', cancelable: true }))
+      expect(right.hidden).toBe(true)
+      expect(document.activeElement).toBe(document.getElementById('plugin-action'))
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 901 })
       right.hidden = false
       right.querySelector('button')!.focus()
       cycleTaskFocus(new KeyboardEvent('keydown', { key: 'F6', cancelable: true }))
@@ -1095,6 +1097,10 @@ it('batches controller refreshes and isolates a failed right panel from the bott
     if (!expand || !close) throw new Error('Missing workbench chrome')
     flushSync(() => expand.click())
     expect(expand.getAttribute('aria-pressed')).toBe('true')
+    // happy-dom's window is 1024px wide: the enlarged dock leaves the composer its 420px.
+    expect(
+      document.querySelector<HTMLElement>('.workbench-split')?.style.getPropertyValue('--workbench-width'),
+    ).toBe('min(60vw, 604px)')
     flushSync(() => close.click())
     expect(document.getElementById('workbench-right')?.hidden).toBe(true)
     flushSync(() => host.querySelector<HTMLButtonElement>('[data-edge="right"]')?.click())

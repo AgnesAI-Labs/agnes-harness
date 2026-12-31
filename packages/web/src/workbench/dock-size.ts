@@ -18,6 +18,14 @@ export function clampRightWidth(width: number, max: number): number {
   return Math.round(Math.max(RIGHT_MIN, Math.min(max, width)))
 }
 
+/** Up to this window width the side dock lies over the page; above it, it is a column beside the composer. */
+export const RIGHT_OVERLAY_MAX = 900
+
+/** An enlarged dock takes 60% of a wide window; in a smaller one it still leaves the composer its room. */
+export function expandedRightWidth(windowWidth: number, max: number): string {
+  return windowWidth > RIGHT_OVERLAY_MAX && windowWidth < 1280 ? `min(60vw, ${max}px)` : '60vw'
+}
+
 export function maxBottomHeight(windowHeight: number): number {
   return Math.max(BOTTOM_MIN, Math.floor(windowHeight / 2))
 }

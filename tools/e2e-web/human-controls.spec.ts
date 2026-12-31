@@ -1,6 +1,7 @@
 import { expect, test } from './fixtures.js'
+import { screen, settled } from './quality.js'
 import { install, pluginFilesReady } from './sdk.js'
-import { chooseWorkspace, fresh, preferences, send, turn } from './ui.js'
+import { chooseWorkspace, fresh, preferences, send, turn, workbenchTab } from './ui.js'
 
 // Entire scenario uses the offline demo adapter and an AbortSignal-driven synthetic tool.
 test('human controls queue, interrupt, persist pause and stop/continue a child', async ({
@@ -220,4 +221,41 @@ test('the guidance shortcut asks a side question while a tool is running, withou
   await expect(page.locator('#composer')).toHaveAttribute('data-busy', 'true')
   await page.getByTestId('composer-cancel').click()
   await expect(original).toHaveAttribute('data-status', 'cancelled')
+})
+
+test('send and stop stay reachable in a 1024px window beside the side dock', async ({
+  page,
+  runtime,
+}, info) => {
+  test.setTimeout(180_000)
+  await page.setViewportSize({ width: 1024, height: 768 })
+  await preferences(page)
+  await page.goto(runtime.url)
+  await chooseWorkspace(page, runtime)
+  const installer = await runtime.connect()
+  await install(installer, 'tools/e2e-web/fixtures/cancel-tool')
+  await pluginFilesReady(installer)
+  await fresh(page)
+  await turn(page, 'Start a session for the narrow window')
+  const composer = page.getByRole('textbox', { name: 'Task content', exact: true })
+  const dock = page.locator('#workbench-right')
+  const turns = page.getByTestId('conversation-turn')
+  let count = 1
+  for (const layout of ['closed', 'open', 'expanded']) {
+    if (layout === 'open') await workbenchTab(page, 'files')
+    if (layout === 'expanded') await dock.getByRole('button', { name: 'Expand', exact: true }).click()
+    await expect(dock).toBeVisible({ visible: layout !== 'closed' })
+    await settled(page)
+    await composer.fill(`Sent with the dock ${layout}`)
+    await screen(page, info, `composer-1024-dock-${layout}`)
+    // The pointer has to reach both buttons; pressing Enter would hide a covered one.
+    await page.locator('#send').click()
+    await expect(turns).toHaveCount(++count)
+    await expect(turns.last()).toHaveAttribute('data-status', 'completed', { timeout: 25_000 })
+    const running = await send(page, 'call e2e_wait_for_cancel {}')
+    count++
+    await expect(running).toHaveAttribute('data-status', 'running')
+    await page.getByTestId('composer-cancel').click()
+    await expect(running).toHaveAttribute('data-status', 'cancelled')
+  }
 })
