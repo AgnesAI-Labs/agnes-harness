@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { callShares, money } from '../src/conversation/turn-usage.js'
 import { installFeedbackSink, type OperationFeedback } from '../src/feedback.js'
+import { type Translate, webUiLocaleCatalog } from '../src/locales/index.js'
 import { zhT } from './locale.js'
 
 function turn(id = 'turn:one', changes: Partial<UITurn> = {}): UITurn {
@@ -220,6 +221,31 @@ it('shows the localized time beside the model button and treats it as outside th
   expect(summary.getAttribute('aria-expanded')).toBe('false')
   await click(summary)
   expect(required('.turn-usage-panel')).toBe(panel)
+})
+
+it.each([
+  [850, '850 毫秒', '850 ms'],
+  [59_000, '59 秒', '59 s'],
+  [59_700, '1 分 0 秒', '1 min 0 s'],
+  [60_000, '1 分 0 秒', '1 min 0 s'],
+  [119_900, '2 分 0 秒', '2 min 0 s'],
+  [3_599_900, '1 小时 0 分 0 秒', '1 h 0 min 0 s'],
+  [3_600_000, '1 小时 0 分 0 秒', '1 h 0 min 0 s'],
+  [5_400_000, '1 小时 30 分 0 秒', '1 h 30 min 0 s'],
+])('carries %d ms into the next unit in both languages', async (durationMs, zh, en) => {
+  const enT: Translate = (key, vars) =>
+    (webUiLocaleCatalog.en[key] ?? key).replace(/\{(\w+)\}/g, (match, name) => String(vars?.[name] ?? match))
+  const measured = turn('one', { durationMs })
+  await render({ turn: measured, finalText: 'answer', settled: true })
+  await click('.turn-meta')
+  expect(text('.turn-usage-took')).toBe(`用时 ${zh}`)
+  await act(async () =>
+    root.render(
+      createElement(ConversationTurnActions, { turn: measured, finalText: 'answer', settled: true, t: enT }),
+    ),
+  )
+  expect(text('.turn-usage-took')).toBe(enT('turnactions.usage.took', { duration: en }))
+  expect(measured.durationMs).toBe(durationMs)
 })
 
 it('dismisses only its own usage on an outside click, retaining inside clicks and process disclosure', async () => {

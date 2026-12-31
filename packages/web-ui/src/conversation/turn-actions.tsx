@@ -15,6 +15,7 @@ import { Button } from '../ui/button.js'
 import { Disclosure } from '../ui/disclosure.js'
 import { Icon as SharedIcon } from '../ui/icon.js'
 import { Actions } from '../x/index.js'
+import { durationLabel } from './turn-duration.js'
 import { TurnUsagePanel } from './turn-usage.js'
 import { ConversationXScope } from './x-scope.js'
 
@@ -41,12 +42,6 @@ export interface ConversationTurnActionsProps {
 
 const ACTION_BUTTON = { htmlType: 'button', appearance: 'ghost', size: 'small' } as const
 
-const durationLabel = (ms: number | undefined, t: Translate): string | undefined => {
-  if (ms === undefined) return undefined
-  if (ms < 1000) return t('turn.duration.ms', { n: ms })
-  if (ms < 60_000) return t('turn.duration.s', { n: (ms / 1000).toFixed(ms < 10_000 ? 1 : 0) })
-  return t('turn.duration.minSec', { min: Math.floor(ms / 60_000), sec: Math.round((ms % 60_000) / 1000) })
-}
 const latestModel = (turn: UITurn): string | undefined => {
   if (turn.finalModel !== undefined) return turn.finalModel
   for (let i = turn.usage.calls.length - 1; i >= 0; i--) {

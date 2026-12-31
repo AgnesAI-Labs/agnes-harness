@@ -673,9 +673,45 @@ describe('turn timeline', () => {
     expect(wrapper('sh')?.hidden).toBe(false)
   })
 
+  it.each([
+    [59, '59 秒', '59 s'],
+    [60, '1 分 0 秒', '1 min 0 s'],
+    [119.9, '2 分 0 秒', '2 min 0 s'],
+    [3600, '1 小时 0 分 0 秒', '1 h 0 min 0 s'],
+    [5400, '1 小时 30 分 0 秒', '1 h 30 min 0 s'],
+  ])('writes a turn of %d s in the largest units, finished or running', async (seconds, zh, en) => {
+    const timing = () => host.querySelector('[data-testid="turn-timing"]')?.textContent
+    const done = [user, tool('rd', 'read', { path: 'a.md' }), say('final', 'done')]
+    const finished = turn(done, {
+      status: 'completed',
+      finalAssistantId: 'final',
+      durationMs: seconds * 1000,
+    })
+    await render(done, finished)
+    expect(timing()).toBe(`已完成 · 用时 ${zh}`)
+    await render(done, finished, { t: translate('en') })
+    expect(timing()).toMatch(new RegExp(` · took ${en}$`))
+
+    vi.useFakeTimers({ now: Date.parse('2026-10-01T00:00:00.000Z') + seconds * 1000, toFake: ['Date'] })
+    try {
+      const live = [
+        { ...user, id: 'live-user' },
+        say('live', '', { streaming: true, thinking: 'look around' }),
+      ]
+      await render(live, turn(live, { id: 'turn:live' }))
+      // The running counter only shows seconds that have fully passed.
+      expect(timing()).toBe(`正在思考 · ${seconds === 119.9 ? '1 分 59 秒' : zh}`)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('shows the step a working run is on, and counts reasoning as a step of the run', async () => {
     const thinking = say('a', '', { streaming: true, thinking: 'look around\nopen the README first' })
-    await render([user, thinking], turn([user, thinking]))
+    await render(
+      [user, thinking],
+      turn([user, thinking], { startedAt: new Date(Date.now() - 5000).toISOString() }),
+    )
     const thought = host.querySelector<HTMLButtonElement>('[data-testid="thinking-toggle"]')
     expect(thought?.dataset.state).toBe('running')
     expect(thought?.querySelector('.activity-target')?.textContent).toBe('open the README first')
