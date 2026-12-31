@@ -1,3 +1,5 @@
+import { RIGHT_OVERLAY_MAX } from './dock-size.js'
+
 /** Cycle visible task regions without entering a modal or a hidden surface. */
 export function cycleTaskFocus(event: KeyboardEvent): void {
   if (event.key !== 'F6' || event.defaultPrevented) return
@@ -37,7 +39,7 @@ export function cycleTaskFocus(event: KeyboardEvent): void {
       overlay?.contains(active) &&
       !overlay.contains(next) &&
       (getComputedStyle(overlay).position === 'fixed' ||
-        (getComputedStyle(overlay).position === 'absolute' && window.innerWidth < 1280))
+        (getComputedStyle(overlay).position === 'absolute' && window.innerWidth <= RIGHT_OVERLAY_MAX))
     )
       overlay.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
   }

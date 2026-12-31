@@ -164,11 +164,11 @@
     display: flex;
     margin-left: auto;
   }
-  /* Wide windows: the side dock is a full-height column of the main area, from the top bar to the
+  /* From 901px on: the side dock is a full-height column of the main area, from the top bar to the
    window's bottom edge. Everything else (notices, conversation, approval, composer) keeps to the
    left of it, so no strip is left empty beside the composer. A home page hides the dock, so it
    reserves no column for it: the page stays centred in the whole main area. */
-  @media (min-width: 1280px) {
+  @media (min-width: 901px) {
     main:not([data-home-page]):has(.workbench-right-open) {
       position: relative;
       padding-right: var(--workbench-width, 320px);
@@ -205,6 +205,11 @@
     color: var(--agnes-text-tertiary);
   }
   @media (max-width: 1279px) {
+    #workbench-bottom {
+      max-height: 40vh;
+    }
+  }
+  @media (max-width: 900px) {
     /* Anchor the right dock to main like desktop so an expanded child-agent drawer never crushes it. */
     main:not([data-home-page]):has(.workbench-right-open) {
       position: relative;
@@ -223,9 +228,6 @@
     }
     [data-agnes-region="workbench-right"] {
       box-shadow: var(--shadow-elevation-prominent);
-    }
-    #workbench-bottom {
-      max-height: 40vh;
     }
   }
   @media (max-width: 767px) {

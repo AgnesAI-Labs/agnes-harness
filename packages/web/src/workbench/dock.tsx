@@ -41,10 +41,12 @@ import {
   BOTTOM_MIN,
   clampBottomHeight,
   clampRightWidth,
+  expandedRightWidth,
   maxBottomHeight,
   maxRightWidth,
   RIGHT_DEFAULT,
   RIGHT_MIN,
+  RIGHT_OVERLAY_MAX,
 } from './dock-size.js'
 import { mentionPanelPath } from './mention-path.js'
 import { useTabOverflow } from './tab-fit.js'
@@ -427,14 +429,15 @@ function SessionDock({
     if (!split) return
     split.classList.toggle('workbench-right-open', rightOpen)
     split.classList.toggle('workbench-bottom-open', bottomOpen)
-    split.style.setProperty('--workbench-width', expanded ? '60vw' : `${rightWidth}px`)
-    split.parentElement?.style.setProperty('--workbench-width', expanded ? '60vw' : `${rightWidth}px`)
+    const width = expanded ? expandedRightWidth(window.innerWidth, rightMax) : `${rightWidth}px`
+    split.style.setProperty('--workbench-width', width)
+    split.parentElement?.style.setProperty('--workbench-width', width)
     split.style.setProperty('--workbench-height', `${bottomHeight}px`)
     for (const edge of edges) {
       const host = surfaces[edge]
       if (host) host.hidden = !(edge === 'right' ? rightOpen : bottomOpen)
     }
-  }, [rightOpen, bottomOpen, rightWidth, surfaces, expanded, bottomHeight])
+  }, [rightOpen, bottomOpen, rightWidth, rightMax, surfaces, expanded, bottomHeight])
   useEffect(() => {
     const keyboard = (event: KeyboardEvent) => {
       const edge = edges.find(
@@ -451,7 +454,7 @@ function SessionDock({
         setLayout((value) => ({ ...value, [`${edge}Open`]: false }))
         restoreFocus(edge)
       }
-      if (event.key === 'Tab' && (edge === 'right' ? window.innerWidth < 1280 : window.innerWidth <= 767)) {
+      if (event.key === 'Tab' && window.innerWidth <= (edge === 'right' ? RIGHT_OVERLAY_MAX : 767)) {
         const nodes = [
           ...(surfaces[edge]?.querySelectorAll<HTMLElement>(
             'button, input, textarea, select, summary, a[href], [tabindex]',
@@ -505,7 +508,7 @@ function SessionDock({
     restoreFocus(edge)
   }
   const leaveOverlay = (edge: 'right' | 'bottom') => {
-    if (edge === 'right' ? window.innerWidth < 1280 : window.innerWidth <= 767)
+    if (window.innerWidth <= (edge === 'right' ? RIGHT_OVERLAY_MAX : 767))
       flushSync(() => setLayout((value) => ({ ...value, [`${edge}Open`]: false })))
   }
   const size = (edge: 'right' | 'bottom') =>
