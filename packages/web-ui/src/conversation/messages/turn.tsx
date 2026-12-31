@@ -5,6 +5,7 @@ import { Icon } from '../../ui/icon.js'
 import { Bubble } from '../../x/index.js'
 import { interactionToolPresentation } from '../interaction-result.js'
 import { useInteractionSnapshot } from '../markdown-snapshot.js'
+import { durationLabel, secondsLabel } from '../turn-duration.js'
 import { TurnErrorRow } from '../turn-error-row.js'
 import { turnVerificationStatus } from '../turn-status.js'
 import { ActivityIcon, ActivityRow, type ActivityState } from './activity-row.js'
@@ -149,19 +150,8 @@ function TurnView({
   const startedAt = Date.parse(turn.startedAt)
   const duration =
     active && Number.isFinite(startedAt)
-      ? t('turn.duration.s', { n: Math.floor(Math.max(0, now - startedAt) / 1000) })
-      : turn.durationMs === undefined
-        ? undefined
-        : turn.durationMs < 1000
-          ? t('turn.duration.ms', { n: turn.durationMs })
-          : turn.durationMs < 60_000
-            ? t('turn.duration.s', {
-                n: (turn.durationMs / 1000).toFixed(turn.durationMs < 10_000 ? 1 : 0),
-              })
-            : t('turn.duration.minSec', {
-                min: Math.floor(turn.durationMs / 60_000),
-                sec: Math.round((turn.durationMs % 60_000) / 1000),
-              })
+      ? secondsLabel(Math.floor(Math.max(0, now - startedAt) / 1000), t)
+      : durationLabel(turn.durationMs, t)
   // While it runs the header counts up; once it ends it says how long the whole turn took.
   const statusText = duration
     ? `${status}${t(active ? 'turn.runningSuffix' : 'turn.elapsedSuffix', { duration })}`

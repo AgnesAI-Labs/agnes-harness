@@ -129,6 +129,7 @@ export const timelineLocaleCatalog: LocaleCatalog = {
     'turn.duration.ms': '{n} ms',
     'turn.duration.s': '{n} s',
     'turn.duration.minSec': '{min} min {sec} s',
+    'turn.duration.hourMinSec': '{h} h {min} min {sec} s',
     'turn.elapsedSuffix': ' · took {duration}',
     'turn.error.class.auth':
       'Model account authentication is unavailable. Check its credential configuration and access.',
@@ -288,6 +289,7 @@ export const timelineLocaleCatalog: LocaleCatalog = {
     'turn.duration.ms': '{n} 毫秒',
     'turn.duration.s': '{n} 秒',
     'turn.duration.minSec': '{min} 分 {sec} 秒',
+    'turn.duration.hourMinSec': '{h} 小时 {min} 分 {sec} 秒',
     'turn.elapsedSuffix': ' · 用时 {duration}',
     'turn.error.class.auth': '模型账户认证未通过，请检查凭据配置与访问权限。',
     'turn.error.class.quota': '模型账户的额度已用完。',
