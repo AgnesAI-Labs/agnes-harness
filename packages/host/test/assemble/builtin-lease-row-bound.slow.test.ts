@@ -14,7 +14,10 @@ const callTool = (name: string, args: Record<string, string>): InferenceEvent[] 
   { type: 'toolcall_end', via: 'native', call: { toolUseId: '', name, args, ordinal: 0 } },
   { type: 'done', reason: 'toolUse' },
 ]
-const say = (text: string): InferenceEvent[] => [{ type: 'text_delta', delta: text }]
+const say = (text: string): InferenceEvent[] => [
+  { type: 'text_delta', delta: text },
+  { type: 'done', reason: 'stop' },
+]
 
 describe('the writer lease setting does not reach builtin extension rows', () => {
   it('runs a builtin tool after the configured writer lease has elapsed since startup', async () => {

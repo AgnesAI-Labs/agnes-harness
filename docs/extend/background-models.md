@@ -72,7 +72,7 @@ An option out of range is thrown before anything is sent, as `E_ENVELOPE` with `
 | Limit | Value | Where it comes from |
 | --- | --- | --- |
 | Calls running at once | 16 for each plugin; more calls wait for a slot, none is refused | the number of child agents one conversation may run |
-| Time without any output | 120 seconds to the first output, then 60 seconds between outputs | the timeouts of a conversation |
+| Time without any output | 300 seconds to the first output, then 600 seconds between outputs | the timeouts of a conversation |
 | Longest call | 30 minutes, not counting the wait for a slot | the longest model stream of a conversation |
 | `deadlineMs` | optional, 100 to 1,800,000; counts the wait for a slot | your own deadline |
 | `system`, `payload`, answer | 1 MiB each | the limits of session side calls |

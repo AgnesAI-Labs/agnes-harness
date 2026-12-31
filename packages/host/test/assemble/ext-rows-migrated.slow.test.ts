@@ -41,7 +41,10 @@ const refinementOn = async (): Promise<string> => {
   return dataDir
 }
 const REFINE_ON = ['tool:harness_propose', 'tool:harness_refine', 'tool:harness_inspect']
-const say = (text: string): InferenceEvent[] => [{ type: 'text_delta', delta: text }]
+const say = (text: string): InferenceEvent[] => [
+  { type: 'text_delta', delta: text },
+  { type: 'done', reason: 'stop' },
+]
 
 /** Every builtin id that a default test host supplies through its own ext: row, with its registrations. */
 const SUPPLIED: Record<string, string[]> = {

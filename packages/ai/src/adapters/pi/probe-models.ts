@@ -283,6 +283,8 @@ export async function fetchProviderModels(options: {
         object(item.limit) ? item.limit.context : undefined,
         item.context_window,
         item.max_input_tokens,
+        // vLLM and SGLang report the window under this name only.
+        item.max_model_len,
       ].find(positiveSafeInteger)
       if (contextWindow !== undefined) contexts.push([id, contextWindow])
       if (positiveSafeInteger(item.max_output_tokens)) outputs.push([id, item.max_output_tokens])

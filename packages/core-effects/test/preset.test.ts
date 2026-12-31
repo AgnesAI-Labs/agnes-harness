@@ -21,7 +21,7 @@ describe('preset view', () => {
       route: { primary: 'default' },
       id: {},
       thinking: {},
-      retry: { maxAttempts: 3, baseDelayMs: 1000 },
+      retry: { maxAttempts: 6, baseDelayMs: 1000 },
       timeoutMs: 600000,
     })
     expect(d.budget).toEqual({
