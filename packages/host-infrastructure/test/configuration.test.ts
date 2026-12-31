@@ -3145,3 +3145,22 @@ it('previews new dynamic models without publishing them or invalidating the inst
   expect(changed).toHaveBeenCalled()
   expect((await service.get()).accounts?.[0]?.models.map((m) => m.id)).toEqual(ids)
 })
+
+it('keeps an empty limit automatic after a declared account is saved and reopened', async () => {
+  const root = await home()
+  const open = () => createConfigurationService({ home: root, profile: 'test' })
+  const row = { id: 'local-1', name: 'Local', contextWindow: 1_000_000, limitsUserOverride: true as const }
+  await open().save({
+    providerId: 'openai-compatible',
+    accountId: 'limits',
+    baseUrl: 'http://127.0.0.1:9/v1',
+    model: 'local-1',
+    modelSelection: ['local-1'],
+    models: [row],
+  })
+  const [saved] = (await open().get()).accounts?.[0]?.models ?? []
+  expect(saved).toMatchObject(row)
+  expect(saved).not.toHaveProperty('maxTokens')
+  const route = (await open().profileInput()).provider?.routes?.[0]
+  expect(route?.models?.[0]).toMatchObject({ contextWindow: 1_000_000, maxTokens: 128_000 })
+})

@@ -51,6 +51,59 @@ describe('compatible account known models', () => {
     expect(record({ id: 'foo-1', name: 'Foo' })).toMatchObject(expected)
   })
 
+  it('does not send reasoning back for an unknown model whose reasoning is turned off', () => {
+    expect(record({ id: 'foo-1', name: 'Foo', thinkingEfforts: false })).toMatchObject({
+      reasoning: false,
+      thinkingReplay: 'drop',
+    })
+    // A known endpoint requires its reasoning back, whatever the effort setting says.
+    expect(record({ id: 'deepseek-v4-pro', name: 'DeepSeek', thinkingEfforts: false })).toMatchObject({
+      thinkingReplay: 'native',
+    })
+  })
+
+  it.each([
+    ['window', 'foo-1', { contextWindow: 262_144 }, { contextWindow: 262_144, maxTokens: 8_192 }],
+    ['large window', 'foo-1', { contextWindow: 1_000_000 }, { contextWindow: 1_000_000, maxTokens: 128_000 }],
+    ['output', 'foo-1', { maxTokens: 20_000 }, { contextWindow: 128_000, maxTokens: 20_000 }],
+    [
+      'output above the window',
+      'foo-1',
+      { maxTokens: 200_000 },
+      { contextWindow: 128_000, maxTokens: 128_000 },
+    ],
+    [
+      'known window',
+      'deepseek-v4-pro',
+      { contextWindow: 64_000 },
+      { contextWindow: 64_000, maxTokens: 64_000 },
+    ],
+  ])('a limit set by hand leaves the other one automatic: %s', async (_label, id, typed, effective) => {
+    const row = { id, name: id, ...typed, limitsUserOverride: true as const }
+    const saved = policy.compatibleModels(entry, 'https://example.test/v1', [row])
+    expect(saved).toEqual([row])
+    expect(record(saved[0] as ConfigModel)).toMatchObject(effective)
+  })
+
+  it('a later report fills the limit that was left automatic', async () => {
+    const result = await policy.testCompatibleAccount(
+      {
+        entry,
+        baseUrl: 'https://example.test/v1',
+        apiKey: 'k',
+        saved: [{ id: 'foo-1', name: 'Foo', contextWindow: 262_144, limitsUserOverride: true }],
+      },
+      {
+        list: async () => ({
+          ids: ['foo-1'],
+          contextWindows: { 'foo-1': 1_000_000 },
+          maxTokens: { 'foo-1': 65_536 },
+        }),
+      },
+    )
+    expect(result.models[0]).toMatchObject({ contextWindow: 262_144, maxTokens: 65_536 })
+  })
+
   it('unknown model with only a declared window keeps the small output fallback', () => {
     const [saved] = policy.compatibleModels(entry, 'https://example.test/v1', [
       { id: 'foo-1', name: 'Foo', contextWindow: 131_072 },

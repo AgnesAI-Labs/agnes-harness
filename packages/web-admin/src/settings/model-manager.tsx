@@ -26,6 +26,8 @@ type ManagerProps = {
   disabled: boolean
   removed: ReadonlyMap<string, ConfigModel>
   retained: ReadonlyMap<string, ConfigModel> | undefined
+  /** The account's rows as last saved. */
+  saved: ReadonlyMap<string, ConfigModel>
   onChange: (models: ConfigModel[], removed?: Map<string, ConfigModel>) => void
   discover: () => Promise<ConfigTestResult>
   onAddingChange: (adding: boolean) => void
@@ -88,13 +90,24 @@ type RowProps = {
   initial: ConfigModel | undefined
   expanded: boolean | undefined
   isDefault: boolean
+  automaticLimits: boolean
   disabled: boolean
   onToggle: () => void
   onRemove: () => void
   onEdit: (model: ConfigModel) => void
 }
 
-function ModelRow({ model, initial, expanded, isDefault, disabled, onToggle, onRemove, onEdit }: RowProps) {
+function ModelRow({
+  model,
+  initial,
+  expanded,
+  isDefault,
+  automaticLimits,
+  disabled,
+  onToggle,
+  onRemove,
+  onEdit,
+}: RowProps) {
   const panel = useId()
   const title = modelTitle(model)
   const { contextWindow } = model
@@ -143,7 +156,14 @@ function ModelRow({ model, initial, expanded, isDefault, disabled, onToggle, onR
         />
       </div>
       <ExpandTrack id={panel} open={!!expanded}>
-        {expanded !== undefined && <ModelEditor model={model} disabled={disabled} onChange={onEdit} />}
+        {expanded !== undefined && (
+          <ModelEditor
+            model={model}
+            automaticLimits={automaticLimits}
+            disabled={disabled}
+            onChange={onEdit}
+          />
+        )}
         {expanded && error && (
           <div role="alert" className="account-model-error">
             {error}
@@ -159,6 +179,7 @@ export function AccountModelManager({
   models,
   removed,
   retained,
+  saved,
   defaultId,
   allowAdd,
   disabled,
@@ -261,6 +282,7 @@ export function AccountModelManager({
             models={models}
             removed={removed}
             retained={retained}
+            saved={saved}
             defaultId={defaultId}
             declares={allowAdd}
             disabled={disabled}
@@ -281,7 +303,13 @@ export function AccountModelManager({
                 {addLabel}
               </Button>
             </div>
-            <ModelEditor model={adding} adding disabled={disabled || !allowAdd} onChange={setAdding} />
+            <ModelEditor
+              model={adding}
+              adding
+              automaticLimits={allowAdd}
+              disabled={disabled || !allowAdd}
+              onChange={setAdding}
+            />
             <div className="account-model-create">
               <small role="status" className="account-model-error">
                 {adding.id && error}
@@ -298,6 +326,7 @@ export function AccountModelManager({
             key={model.id}
             model={model}
             initial={initial.get(model.id)}
+            automaticLimits={allowAdd}
             expanded={expanded.get(model.id)}
             disabled={disabled}
             isDefault={model.id === defaultId}

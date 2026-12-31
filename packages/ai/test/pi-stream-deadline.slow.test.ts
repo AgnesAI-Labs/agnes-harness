@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http'
-import { afterAll, afterEach, beforeAll, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
 import type { WireEvent } from '../src/index.js'
 import { PiAdapter } from '../src/index.js'
 import {
@@ -154,6 +154,56 @@ it('leaves the retry to the caller when an answer goes silent after a little rea
     timeoutMs: { firstToken: 500, total: 1_000 },
   }))
     events.push(event)
-  expect(events).toEqual([expect.objectContaining({ type: 'error', code: 'TIMEOUT', retryable: true })])
+  expect(events).toEqual([
+    { type: 'thinking_delta', delta: 'plan' },
+    expect.objectContaining({ type: 'error', code: 'TIMEOUT', retryable: true }),
+  ])
   expect(requests).toBe(1)
 })
+
+// The silence allowed inside an answer is long because a tool call can be held back until it is
+// complete. Nothing is held back after the finish frame, so a connection left open ends sooner.
+it('does not wait out the silence limit after the finish frame', async () => {
+  server = createServer((request, response) => {
+    request.resume()
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    response.write(chunk({ choices: [{ index: 0, delta: { content: 'hi' }, finish_reason: 'stop' }] }))
+  })
+  const port = await new Promise<number>((resolve) =>
+    server?.listen(0, '127.0.0.1', () => {
+      const address = server?.address()
+      resolve(typeof address === 'object' && address ? address.port : 0)
+    }),
+  )
+  const baseUrl = `http://127.0.0.1:${port}/v1`
+  const adapter = new PiAdapter({
+    manualRoutes: [
+      {
+        route: 'gw',
+        api: 'openai-completions',
+        baseUrl,
+        credentialRef: 'secret://agnes/gateway',
+        models: [fakeModel({ id: 'flash', route: 'gw', api: 'openai-completions', baseUrl })],
+      },
+    ],
+    maxRetries: 0,
+  })
+  adapter.bindCredential('gw', 'sk-test')
+  // Only the timers of this process are fake; the socket is real.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const events: WireEvent[] = []
+    for await (const event of adapter.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), {
+      signal: new AbortController().signal,
+      toolNames: [],
+      sessionKey: 'k',
+      timeoutMs: { firstToken: 300_000, total: 300_000 },
+    })) {
+      events.push(event)
+      if (event.type === 'text_delta') void vi.advanceTimersByTimeAsync(60_000)
+    }
+    expect(events.at(-1)).toEqual({ type: 'done', reason: 'stop' })
+  } finally {
+    vi.useRealTimers()
+  }
+}, 5_000)

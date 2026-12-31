@@ -24,6 +24,7 @@ function mount(options: Partial<Props> = {}, lang = 'zh-CN') {
     models: [],
     removed: new Map(),
     retained: undefined,
+    saved: new Map(),
     defaultId: '',
     allowAdd: true,
     disabled: false,
@@ -209,6 +210,78 @@ it.each([
     expect(props.models).toEqual([{ ...model('main'), ...expected }, typed])
   },
 )
+
+const typedPair = { contextWindow: 128_000, maxTokens: 8_192, limitsUserOverride: true as const }
+it.each<
+  [string, Partial<ConfigModel> | undefined, Partial<ConfigModel>, Partial<ConfigModel>, Partial<ConfigModel>]
+>([
+  [
+    'keeps a pair typed in this draft that equals the defaults',
+    { contextWindow: 1_000_000, maxTokens: 256_000 },
+    typedPair,
+    { contextWindow: 1_000_000, maxTokens: 256_000 },
+    typedPair,
+  ],
+  [
+    'keeps that pair on a model added by hand',
+    undefined,
+    typedPair,
+    { contextWindow: 1_000_000, maxTokens: 128_000 },
+    typedPair,
+  ],
+  [
+    'replaces the pair that an earlier version marked',
+    typedPair,
+    typedPair,
+    { contextWindow: 1_000_000, maxTokens: 128_000 },
+    { contextWindow: 1_000_000, maxTokens: 128_000 },
+  ],
+  [
+    'lowers an untouched window',
+    { contextWindow: 262_144, maxTokens: 8_192 },
+    { contextWindow: 262_144, maxTokens: 8_192 },
+    { contextWindow: 32_768, maxTokens: 8_192 },
+    { contextWindow: 32_768, maxTokens: 8_192 },
+  ],
+  [
+    'lowers both limits when the output no longer fits',
+    { contextWindow: 262_144, maxTokens: 65_536, limitsUserOverride: true },
+    { contextWindow: 262_144, maxTokens: 65_536, limitsUserOverride: true },
+    { contextWindow: 32_768, maxTokens: 32_768 },
+    { contextWindow: 32_768, maxTokens: 32_768, limitsUserOverride: true },
+  ],
+  [
+    'does not undo an unsaved edit with the saved value',
+    { contextWindow: 131_072, maxTokens: 20_000 },
+    { contextWindow: 262_144, maxTokens: 20_000, limitsUserOverride: true },
+    { contextWindow: 131_072, maxTokens: 20_000 },
+    { contextWindow: 262_144, maxTokens: 20_000, limitsUserOverride: true },
+  ],
+  [
+    'fills an automatic output with the reported one',
+    { contextWindow: 262_144, limitsUserOverride: true },
+    { contextWindow: 262_144, limitsUserOverride: true },
+    { contextWindow: 262_144, maxTokens: 65_536 },
+    { contextWindow: 262_144, maxTokens: 65_536, limitsUserOverride: true },
+  ],
+  [
+    'leaves an automatic output automatic when nothing was reported',
+    undefined,
+    { contextWindow: 262_144, limitsUserOverride: true },
+    { contextWindow: 128_000, maxTokens: 8_192 },
+    { contextWindow: 262_144, limitsUserOverride: true },
+  ],
+])('updating the list %s', async (_label, saved, draft, listed, expected) => {
+  const { props } = mount({
+    models: [{ ...model('main'), ...draft }],
+    saved: new Map(saved ? [['main', { ...model('main'), ...saved }]] : []),
+    defaultId: 'main',
+    discover: async () => ({ verified: true, models: [{ ...model('main'), ...listed }] }),
+  })
+  await fetchModels()
+  await click(button('更新列表'))
+  expect(props.models).toEqual([{ ...model('main'), ...expected }])
+})
 
 it('ignores retired previews, handles failures and never selects or applies candidates implicitly', async () => {
   let complete: (result: ConfigTestResult) => void = () => {}

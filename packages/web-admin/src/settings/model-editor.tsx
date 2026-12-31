@@ -10,6 +10,7 @@ import {
 } from '@agnes/web-ui'
 import { useId } from 'react'
 import { invalidReasoning, ModelReasoning } from './model-editor-reasoning.js'
+import { editLimit } from './model-limits.js'
 
 const isZh = () =>
   typeof document !== 'undefined' && document.documentElement.lang.toLowerCase().startsWith('zh')
@@ -58,6 +59,8 @@ type ModelEditorProps = {
   disabled?: boolean
   /** Catalogue providers can allow preferences without accepting model declarations. */
   catalogueReadOnly?: boolean
+  /** The account declares its own models, so the host fills in the limits that are left empty. */
+  automaticLimits?: boolean
   onChange: (next: ConfigModel) => void
 }
 
@@ -66,6 +69,7 @@ export function ModelEditor({
   adding = false,
   disabled = false,
   catalogueReadOnly = false,
+  automaticLimits = false,
   onChange,
 }: ModelEditorProps) {
   const uid = useId()
@@ -96,17 +100,7 @@ export function ModelEditor({
             onChange={(e) => {
               const value = e.currentTarget.value
               if (!/^\d*$/.test(value)) return
-              const next = { ...model }
-              if (value) {
-                next[key] = Number(value)
-                // Later endpoint reports then keep these limits.
-                next.limitsUserOverride = true
-              } else {
-                delete next[key]
-                if (next.contextWindow === undefined && next.maxTokens === undefined)
-                  delete next.limitsUserOverride
-              }
-              onChange(next)
+              onChange(editLimit(model, key, value ? Number(value) : undefined, automaticLimits))
             }}
           />
           <small aria-hidden="true">{zh ? 'Token' : 'tokens'}</small>

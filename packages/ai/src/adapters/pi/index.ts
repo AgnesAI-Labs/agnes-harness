@@ -129,6 +129,8 @@ const DEFAULT_MAX_RETRIES = 5
  * only when it is complete, and writing one large file can take more than five minutes.
  */
 const DEFAULT_STREAM_IDLE_MS = 600_000
+/** Wait after the finish frame for trailing usage. Nothing else is held back by then. */
+const MAX_FINISH_GRACE_MS = 60_000
 
 /**
  * Speaks to anything the wire library speaks to, over routes this package was told about rather
@@ -401,7 +403,7 @@ export class PiAdapter extends WireAdapter {
         }
       },
       network.fetch,
-      isOpenAIStream ? idleMs : undefined,
+      isOpenAIStream ? Math.min(idleMs, MAX_FINISH_GRACE_MS) : undefined,
       captureMinimum,
       { api: decl.api, route, req, localLimit, prefix, drained, signal: inner.signal },
       frames,
@@ -777,7 +779,8 @@ export class PiAdapter extends WireAdapter {
                 }
                 break
               }
-              if (w.type !== 'error') yield* provisional.splice(0)
+              // A stalled answer is shown as started, so that the caller asks for smaller steps.
+              if (w.type !== 'error' || stalled) yield* provisional.splice(0)
               if (w.type === 'error' && w.retryable && (spentBeforeContent() || opts.signal.aborted))
                 w = { ...w, retryable: false }
               if (
@@ -845,6 +848,7 @@ export class PiAdapter extends WireAdapter {
             retryAfter = nextRetryDelay(attempt + 1)
             retryError = event
           } else {
+            if (stalled) yield* provisional.splice(0)
             yield {
               ...event,
               ...(event.retryable && spentBeforeContent() ? { retryable: false } : {}),

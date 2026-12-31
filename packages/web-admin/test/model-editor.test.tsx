@@ -76,6 +76,49 @@ describe('inline model editor', () => {
     expect(draft()).toEqual({ id: 'New-ID', name: 'New-ID' })
   })
 
+  it.each([
+    [
+      'the automatic output follows an edited window',
+      { contextWindow: 128_000, maxTokens: 8_192 },
+      ['Context window', '1000000'],
+      { contextWindow: 1_000_000 },
+    ],
+    [
+      'the automatic window follows an edited output',
+      { contextWindow: 128_000, maxTokens: 8_192 },
+      ['Max output tokens', '20000'],
+      { maxTokens: 20_000 },
+    ],
+    [
+      'an earlier version marked the automatic pair',
+      { contextWindow: 128_000, maxTokens: 8_192, limitsUserOverride: true as const },
+      ['Context window', '1000000'],
+      { contextWindow: 1_000_000 },
+    ],
+    [
+      'a reported output stays',
+      { contextWindow: 262_144, maxTokens: 65_536 },
+      ['Context window', '200000'],
+      { contextWindow: 200_000, maxTokens: 65_536 },
+    ],
+    [
+      'an output typed before stays',
+      { contextWindow: 262_144, maxTokens: 8_192, limitsUserOverride: true as const },
+      ['Context window', '1000000'],
+      { contextWindow: 1_000_000, maxTokens: 8_192 },
+    ],
+  ])('marks only the edited limit as a choice: %s', (_label, limits, [label, value], expected) => {
+    const draft = editor({ ...base, ...limits }, { automaticLimits: true })
+    type(label as string, value as string)
+    expect(draft()).toEqual({ ...base, ...expected, limitsUserOverride: true })
+  })
+
+  it('leaves a catalogue model that happens to have these limits alone', () => {
+    const draft = editor({ ...base, contextWindow: 128_000, maxTokens: 8_192 })
+    type('Context window', '64000')
+    expect(draft()).toMatchObject({ contextWindow: 64_000, maxTokens: 8_192 })
+  })
+
   it('leaves inherited reasoning intact and preserves a hidden legacy budget across default changes', () => {
     const inherited = {
       ...base,

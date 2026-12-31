@@ -3,6 +3,7 @@ import { tr } from '@agnes/web-foundation/locale-bridge'
 import { Button, ConfirmDialog, Icon, SearchBar, SettingsCheckbox } from '@agnes/web-ui'
 import { useState } from 'react'
 import { catalogueErrorText } from './account-compatible.js'
+import { refreshLimits } from './model-limits.js'
 import { ModelRemovalDialog } from './model-removal-dialog.js'
 
 export function modelText(zh: string, en: string) {
@@ -27,23 +28,14 @@ export function modelSearchLabels() {
   }
 }
 
-/** The host's fallback limits, saved while nobody had described the model. */
-const hasFallbackLimits = (model: ConfigModel) => model.contextWindow === 128_000 && model.maxTokens === 8_192
-
-/** Selected rows keep their draft, except for fallback limits that the endpoint can now replace. */
-function refreshLimits(model: ConfigModel, listed: ConfigModel | undefined): ConfigModel {
-  if (!listed?.contextWindow || !listed.maxTokens || !hasFallbackLimits(model) || hasFallbackLimits(listed))
-    return model
-  const { limitsUserOverride: _echo, ...rest } = model
-  return { ...rest, contextWindow: listed.contextWindow, maxTokens: listed.maxTokens }
-}
-
 type Preview = { loading: true } | { loading: false; result: ConfigTestResult | undefined }
 
 type DiscoveryProps = {
   models: readonly ConfigModel[]
   removed: ReadonlyMap<string, ConfigModel>
   retained: ReadonlyMap<string, ConfigModel> | undefined
+  /** The rows as last saved. */
+  saved: ReadonlyMap<string, ConfigModel>
   defaultId: string
   /** The account declares its own models, so their limits come from this list. */
   declares: boolean
@@ -56,6 +48,7 @@ export function ModelDiscovery({
   models,
   removed,
   retained,
+  saved,
   defaultId,
   declares,
   disabled,
@@ -138,7 +131,7 @@ export function ModelDiscovery({
     )
     const kept = models
       .filter((model) => !removing(model))
-      .map((model) => refreshLimits(model, listed.get(model.id)))
+      .map((model) => refreshLimits(model, saved.get(model.id), listed.get(model.id)))
     if (!changes.size && kept.every((model, index) => model === models[index])) return
     const cache = new Map(removed)
     for (const model of removals) cache.set(model.id, model)

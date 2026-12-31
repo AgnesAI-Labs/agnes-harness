@@ -156,7 +156,10 @@ function compatibleModels(
       throw new ConfigurationError('CONFIG_INVALID_INPUT')
     if (!chatModelAllowed(model.id)) throw new ConfigurationError('CONFIG_CHAT_MODEL_REQUIRED')
     const legacy = model.input && Object.keys(model).every((k) => ['id', 'name', 'input'].includes(k))
-    const declaredModel = { ...declared(model.id, knownModel, model.contextWindow), ...model }
+    // Marked limits are ceilings for later reports, so one that was not chosen stays absent.
+    const declaredModel: ConfigModel = model.limitsUserOverride
+      ? { ...model }
+      : { ...declared(model.id, knownModel, model.contextWindow), ...model }
     // For a known model the pair is a choice: without the mark, the table values would replace it.
     if (model.maxTokens !== undefined && knownModel(model.id) && hasFallbackLimits(declaredModel))
       declaredModel.limitsUserOverride = true
@@ -319,6 +322,7 @@ function compatibleModelRecord(
 ): ModelRecord {
   const known = knownModel(model.id)
   const limits = known ?? unknownModelLimits(model.contextWindow)
+  const contextWindow = model.contextWindow ?? limits.contextWindow
   const thinkingLevelMap =
     model.thinkingEfforts === undefined && model.reasoning === true
       ? standardThinkingMap(model.thinkingLevelMap)
@@ -344,12 +348,12 @@ function compatibleModelRecord(
     input: [...(known?.input ?? ['text'])],
     ...(model.cost ? {} : { pricingUnknown: true as const }),
     cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: model.contextWindow ?? limits.contextWindow,
-    maxTokens: model.maxTokens ?? limits.maxTokens,
+    contextWindow,
+    maxTokens: Math.min(model.maxTokens ?? limits.maxTokens, contextWindow),
     toolCallFormats: ['native'],
     // Reasoning goes back only when the endpoint returned some. A model that does not get its own
-    // reasoning back plans the whole task again at each step.
-    thinkingReplay: known?.thinkingReplay ?? 'native',
+    // reasoning back plans the whole task again at each step. Turning reasoning off also stops this.
+    thinkingReplay: known?.thinkingReplay ?? (model.thinkingEfforts === false ? 'drop' : 'native'),
     contract_id: null,
   }
   return applyModelConfiguration(record, model)

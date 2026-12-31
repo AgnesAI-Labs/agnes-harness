@@ -1981,7 +1981,11 @@ describe('request deadlines', () => {
         return stream()
       },
     })
-    expect(await play(adapter, { openAt: silence - 1, overBy: silence })).toEqual([idleTimeout])
+    // The caller asks for smaller steps only when it saw that the answer had started.
+    expect(await play(adapter, { openAt: silence - 1, overBy: silence })).toEqual([
+      { type: 'thinking_delta', delta: 'plan' },
+      idleTimeout,
+    ])
     expect(requests).toBe(1)
   })
 
