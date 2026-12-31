@@ -114,7 +114,10 @@ export function OwnerInputListPage({ call, changed }: { call: OwnerInputCall; ch
     setReading(true)
     try {
       const next = await rpc.current<ManagedInputListResult>('_agnes/v1/managedInput.list', {})
-      if (live.current) setList(next)
+      if (live.current) {
+        setList(next)
+        setNotice(undefined)
+      }
       return true
     } catch {
       if (live.current) setNotice('readFailed')

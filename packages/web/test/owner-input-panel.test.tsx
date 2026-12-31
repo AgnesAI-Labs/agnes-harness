@@ -155,6 +155,19 @@ it('a version conflict re-reads and says the input changed', async () => {
   })
 })
 
+it('takes the error line away once reading again works', async () => {
+  let reachable = false
+  panel(async () => {
+    if (!reachable) throw new Error('offline')
+    return read()
+  })
+  await vi.waitFor(() => expect(button('Read again')?.disabled).toBe(false))
+  reachable = true
+  button('Read again')?.click()
+  await vi.waitFor(() => expect(bodyText()).toContain(recoveryText))
+  expect(button('Read again')).toBeUndefined()
+})
+
 it('every refusal code reads as an owner-facing message, never as the code', async () => {
   for (const [code, message] of [
     ['OWNER_INPUT_STALE', 'This input changed after it was shown'],
